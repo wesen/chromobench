@@ -34,4 +34,5 @@ export * from './libraw/protocol.ts';
 export * from './libraw/scan-mode.ts';
 export * from './libraw/colour.ts';
 export * from './libraw/adapter.ts';
+export * from './libraw/native.ts';
 export * from './libraw/worker.ts';
