@@ -85,6 +85,10 @@ describe.skipIf(!process.env['BENCH'] || !NEF)('decode bench (BENCH=1, private f
     console.log(`scan ${(bytes.length / 1e6).toFixed(1)} MB`);
     const roll = new Map();
     await profiled('open: decodeScan long 4000 + analysis 640, no dust', () => decodeScan(bytes, 'd'.repeat(64), 'x.dng', { long: 4000, dust: false, roll, raw, analysisLong: 640 }));
-    await profiled('open: decodeScan long 4000 + analysis 640, dust', () => decodeScan(bytes, 'e'.repeat(64), 'x.dng', { long: 4000, dust: true, roll: new Map(), raw, analysisLong: 640 }));
+    const d = await profiled('open: decodeScan long 4000 + analysis 640, dust', () => decodeScan(bytes, 'e'.repeat(64), 'x.dng', { long: 4000, dust: true, roll: new Map(), raw, analysisLong: 640 }));
+    // a digest of what dust detection found (to compare implementations): count and a hash of the spots
+    const spots = JSON.stringify(d.dust ?? null);
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(spots)));
+    console.log(`  dust: ${(d.dust as unknown[] | undefined)?.length ?? 0} spots, digest ${[...h.slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('')}`);
   }, 600_000);
 });
