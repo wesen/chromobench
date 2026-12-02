@@ -312,7 +312,9 @@ cwd) it reported `{"packaged":true,"name":"Chromobench","href":"app://studio/","
   `electronLanguages: ["en", "de"]`, `author`.
 - `apps/desktop/README.md`; HANDOFF §4 (repository map) and a new §9e.
 - Checks: `pnpm typecheck`, `pnpm lint` (boundaries 544 file checks), `pnpm gen:check` (26 files), `pnpm test`
-  (164 files passed, 1 skipped; 3628 tests passed, 20 skipped), goldens 68/68.
+  (164 files passed, 1 skipped; 3628 tests passed, 20 skipped), goldens 68/68, and the browser suite on the Metal
+  adapter (`STUDIO_PORT=5521 STUDIO_KIT_PORT=5522 SHELL_DEMO_PORT=5523 GPU_PARITY_PORT=5524 CI=1 REAL_GPU=1 pnpm
+  test:browser`, own ports because a dev server held 4173): 177 passed, 2 skipped, 2.1 min.
 
 ### Why
 
