@@ -14,6 +14,8 @@ export interface InitJob {
   engine: 'reference' | 'none';
   /** libraw.wasm as the host serves it. */
   librawWasmUrl: string;
+  /** The raw cache's budget in bytes (CHB-051; default RAW_CACHE_DEFAULT_BYTES, 0 = off). */
+  rawCacheBytes?: number;
   /** Data packs' base URL (default `<origin>/packs/`). */
   packsBase?: string;
   cacheLimit?: number;

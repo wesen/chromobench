@@ -102,3 +102,72 @@ are pure functions with an obvious correctness check: the previous loops kept as
 ### Technical details
 
 - Bench (Node, M1 Max): camera RAW `decodePhoto` 4000 + 640: 5.6 s; `decodePixels` full: 4.6 s; LibRaw alone 3.6 s.
+
+## Step 2: one decode per export (the raw cache): full-size TIFF 9.8 s → 5.4 s, JPEG 7.6 s → 3.4 s
+
+Every decode runs in the engine worker; the open (`decodeFile`) and the export (`decodePixels`, CHB-047) both begin
+with `decodeAsync`, i.e. LibRaw for a camera RAW. The worker now keeps LibRaw's `RawImage` of recently decoded files
+(LRU, 640 MB by default) and the export starts from it; linearising and resampling run again as before, so the
+export's pixels are made by the same code from the same input.
+
+### Prompt Context
+
+(continuing Step 1's request: items 1, 2, 5, then native LibRaw)
+
+### What I did
+
+- `apps/studio/src/host/raw-cache.ts`: `RawCache<T>` (key = SHA-256 + mode + bin; camera RAW only; byte budget from
+  the planes' and clipping mask's buffers, each buffer once; `forget(sha)`), structural `CachedRaw` so the file does
+  not import ingest (the boundary rule allows that only to the three host files).
+- `decode.ts`: `decodeCached()` used by `photoPixels`, `decodeScan` and `decodePixels`; `DecodeOptions.cache`.
+- `engine-serve.ts`: one cache per worker; `init.rawCacheBytes`; `forget` drops a file's entries; a `RAW_CACHE_HIT`
+  journal row when an export image came from the cache. `engines.ts`: a cache for decodes on the main thread too.
+- `main.ts`: `?rawCache=MB` (0 = off).
+- `apps/studio/test/raw-cache.test.ts`: LRU/budget/forget/shared buffers; a synthetic camera DNG through LibRaw in
+  Node: photo and scan, the export image with the cache equals the one without byte for byte, LibRaw runs once.
+
+### Why
+
+- `RawImage` rather than the linear float image: half the memory (146 MB vs 292 MB at 24 MP) for ~1 s of work.
+- Camera RAW only: a TIFF scan decodes in ~0.3 s; keeping it would only take memory.
+
+### What worked
+
+- App, 24 MP NEF, GPU on Metal, full-size export: TIFF 16 **9782 → 5432 ms** (`decodeMs` 5208 → 894), JPEG
+  **7588 → 3398 ms** (4922 → 899). Opening unchanged (6.5 s first file in both runs).
+- Tests: raw-cache 5, host + worker-engine unchanged (22 passed); typecheck, lint.
+
+### What didn't work
+
+- Test expectations of mine: an export at 400 px uses the binned read (≤ `BINNED_PHOTO_MAX_LONG` = 1024), a different
+  decode by design, so LibRaw runs again there; the test now uses 1600 px. A hit/miss count I had miscounted.
+- First version imported `RawImage` from ingest in `raw-cache.ts`: `pnpm lint` → "imports @chromobench/ingest — the UI
+  never calls physics code directly". Made the cache generic over a structural type.
+
+### What I learned
+
+- The worker's log has levels error/info/warn only (no debug).
+
+### What was tricky to build
+
+- Nothing; the decode path already had one entry point per decode (`decodeAsync`).
+
+### What warrants a second pair of eyes
+
+- Memory: the worker can now hold up to 640 MB more than before. On an 8 GB machine `?rawCache=` lower, or a budget
+  from `navigator.deviceMemory`, may be wiser (not done).
+- With the GPU engine, closing a frame does not send `forget` to the worker (that message is the reference engine's);
+  its cache entries leave by LRU only.
+
+### What should be done in the future
+
+- A budget from the device's memory; a disk cache in the Mac app for exports of whole rolls.
+
+### Code review instructions
+
+- `apps/studio/src/host/raw-cache.ts`, the `decodeCached` diff in `decode.ts`, `engine-serve.ts`.
+- `npx vitest run apps/studio/test/raw-cache.test.ts`.
+
+### Technical details
+
+- Key: `${sha256}|${mode}|${bin}` — photo `|photo|`, scan `|scan|cfa`, binned photo `|scan|cfa-half`.

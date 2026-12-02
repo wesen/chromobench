@@ -5,3 +5,4 @@
 - Initial workspace created
 - Design doc 01 with measurements; decode bench
 - Dust kernels with identical results: 93 MB scan with dust 42.5 s -> 12.9 s, same 124 spots
+- Raw cache in the engine worker: full-size export TIFF 16 9.8 s -> 5.4 s, JPEG 7.6 s -> 3.4 s (24 MP NEF)
