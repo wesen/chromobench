@@ -11,6 +11,17 @@ export function addScanExtensions(exts: readonly string[]): void {
 
 export const isScan = (name: string): boolean => SCAN_EXTENSIONS.includes((/\.([^.]+)$/.exec(name)?.[1] ?? '').toLowerCase());
 
+/** A file on disk the Mac app can read again (CHB-050): its absolute path. */
+export interface NativeFileRef { native: string }
+/** A folder the Mac app picked (CHB-050). */
+export interface NativeFolderRef { nativeFolder: string; name: string }
+/** What the library keeps to read a file again after a reload: a File System Access handle, or a path in the app. */
+export type FileRef = FileSystemFileHandle | NativeFileRef;
+/** The last folder: a directory handle, or a folder in the app. */
+export type FolderRef = FileSystemDirectoryHandle | NativeFolderRef;
+export const isNativeFile = (r: unknown): r is NativeFileRef => typeof (r as NativeFileRef | null)?.native === 'string';
+export const isNativeFolder = (r: unknown): r is NativeFolderRef => typeof (r as NativeFolderRef | null)?.nativeFolder === 'string';
+
 /** A file in a picked folder or a fallback input, before its hash is known. */
 export interface PickedFile {
   name: string;
@@ -18,8 +29,8 @@ export interface PickedFile {
   size: number;
   lastModified: number;
   file(): Promise<File>;
-  /** The file's handle when the File System Access API gave one: kept with the library, so the file opens again after a reload (F5). */
-  handle?: FileSystemFileHandle;
+  /** The file's handle (File System Access API) or its path (the Mac app): kept with the library, so the file opens again after a reload (F5). */
+  ref?: FileRef;
 }
 
 interface PickerWindow {
@@ -58,7 +69,7 @@ export async function listScans(dir: FileSystemDirectoryHandle, prefix = '', dep
     if (h.kind === 'directory' && depth > 0) out.push(...(await listScans(h as FileSystemDirectoryHandle, `${prefix}${name}/`, depth - 1)));
     else if (h.kind === 'file' && isScan(name)) {
       const f = await (h as FileSystemFileHandle).getFile();
-      out.push({ name, relPath: `${prefix}${name}`, size: f.size, lastModified: f.lastModified, file: () => (h as FileSystemFileHandle).getFile(), handle: h as FileSystemFileHandle });
+      out.push({ name, relPath: `${prefix}${name}`, size: f.size, lastModified: f.lastModified, file: () => (h as FileSystemFileHandle).getFile(), ref: h as FileSystemFileHandle });
     }
   }
   return out.sort((a, b) => a.relPath.localeCompare(b.relPath));
@@ -94,7 +105,7 @@ export async function fromHandles(hs: FileSystemFileHandle[]): Promise<PickedFil
   for (const h of hs) {
     if (!isScan(h.name)) continue;
     const f = await h.getFile();
-    out.push({ name: h.name, relPath: h.name, size: f.size, lastModified: f.lastModified, file: () => h.getFile(), handle: h });
+    out.push({ name: h.name, relPath: h.name, size: f.size, lastModified: f.lastModified, file: () => h.getFile(), ref: h });
   }
   return out;
 }

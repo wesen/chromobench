@@ -1,0 +1,7 @@
+# Changelog
+
+## 2026-12-01
+
+- Initial workspace created
+- Design doc 01: Electron (WebGPU in WKWebView needs macOS 26), the native API, FilesHost, grants, export to disk, packaging, tests
+- Studio: FilesHost (browser and native), the native API contract, NativeSink; main.ts and export.ts through them; web app unchanged

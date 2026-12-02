@@ -48,7 +48,9 @@ import { keepJournal } from '@chromobench/studio-kit/kits/diagnostics';
 import { DIAGNOSTICS_RENDERERS } from '@chromobench/studio-kit/kits/diagnostics/dom';
 import '@chromobench/studio-kit/kits/diagnostics/diagnostics.css';
 import { openIdb } from './storage/db.ts';
-import { addScanExtensions, fromFileList, fromHandles, hasDirectoryPicker, hasFilePicker, isScan, listScans, pickDirectory, pickFiles, reconnect, SCAN_EXTENSIONS, type PickedFile } from './storage/fsa.ts';
+import { addScanExtensions, isScan, SCAN_EXTENSIONS, type FileRef, type FolderRef, type PickedFile } from './storage/fsa.ts';
+import { browserFiles, nativeFiles } from './storage/files.ts';
+import { nativeApi } from './storage/native-api.ts';
 import './app.css';
 
 const q = new URLSearchParams(location.search);
@@ -206,6 +208,10 @@ async function startEngine(): Promise<Host> {
 }
 
 async function main(): Promise<void> {
+  // where files come from (CHB-050): the Mac app's dialogs and paths on disk, else the browser's APIs
+  const native = nativeApi();
+  const files = native ? nativeFiles(native) : browserFiles();
+  if (native) journal.info('app', `running in the Mac app ${native.appVersion}: files are read from disk`, { code: 'NATIVE_APP' });
   let kv: KV;
   try {
     kv = q.has('fresh') ? memoryKV() : await openIdb();
@@ -535,7 +541,7 @@ async function main(): Promise<void> {
               rt.chrome.toast(`${pf.name} opened as a ${asWord(r.entry.kind)} (File ▸ Open As); your library had it as a ${was}: Frame ▸ Re-open as ${was === 'photo' ? 'Photo' : 'Negative'} brings that back`, { kind: 'info' });
             }
           }
-          if (pf.handle) void kv.put('handles', `file:${r.entry.sha}`, pf.handle).catch(() => undefined);
+          if (pf.ref) void kv.put('handles', `file:${r.entry.sha}`, pf.ref).catch(() => undefined);
           if (o.expect && o.expect.sha256 !== r.entry.sha) rt.chrome.toast(`${pf.name} is not the file ${o.expect.name} was made from: it opened as a frame of its own`, { kind: 'warn' });
           if (first) {
             first = false;
@@ -605,19 +611,20 @@ async function main(): Promise<void> {
     });
   });
   const relinking = new Set<string>();
-  /** A library frame whose file is not open: its handle (a permission click), else he locates the file. */
+  /** A library frame whose file is not open: its handle (a permission click) or its path in the app, else he locates the file. */
   async function relink(id: string): Promise<void> {
     const c = rt.store.peek(['catalog', 'frames', id]) as CatalogFrame | undefined;
     if (!c || relinking.has(id) || studio.frames.get(id)) return;
     relinking.add(id);
     try {
       const as: OpenAs = c.kind ?? 'auto';
-      const h = await kv.get<FileSystemFileHandle>('handles', `file:${c.sha256}`).catch(() => undefined);
+      const h = await kv.get<FileRef>('handles', `file:${c.sha256}`).catch(() => undefined);
       if (h) {
         status(`opening ${c.name} again…`);
-        if (await reconnect(h).catch(() => false)) {
+        const again = await files.reopen(h).catch(() => null);
+        if (again?.length) {
           asking = id;
-          await openFiles(await fromHandles([h]), { as, expect: c });
+          await openFiles(again, { as, expect: c });
           if (asking === id) asking = null;
           return;
         }
@@ -644,27 +651,27 @@ async function main(): Promise<void> {
       if (r !== 'locate' && asking === id) asking = null;
       if (r === 'remove') studio.remove([id]);
       else if (r === 'locate') {
-        const files = await chooseFiles(false);
-        if (files.length) await openFiles(files, { as, expect: c });
+        const fs = await chooseFiles(false);
+        if (fs.length) await openFiles(fs, { as, expect: c });
         if (asking === id) asking = null;
       } else status(`${c.name} is not open: select it again to open its file`);
     } finally {
       relinking.delete(id);
     }
   }
-  /** Files through the File System Access picker (handles kept with the library), else an <input type=file>. */
+  /** Files through the host's dialog (the app's, or the File System Access picker: references kept with the library), else an <input type=file>. */
   async function chooseFiles(multiple = true): Promise<PickedFile[]> {
-    if (hasFilePicker()) {
+    if (files.canPickFiles) {
       try {
-        return await pickFiles(multiple);
+        return await files.pickFiles(multiple);
       } catch (e) {
-        if ((e as Error)?.name !== 'AbortError') status(plainMsg(e), { error: true, detail: `Technical: ${msgOf(e)}` });
+        status(plainMsg(e), { error: true, detail: `Technical: ${msgOf(e)}` });
         return [];
       }
     }
     return new Promise((ok) => {
       const input = el('input', { type: 'file', accept: SCAN_EXTENSIONS.map((x) => `.${x}`).join(','), ...(multiple ? { multiple: '' } : {}) });
-      input.addEventListener('change', () => ok(fromFileList(input.files ?? [])), { once: true });
+      input.addEventListener('change', () => void files.fromInput(input.files ?? []).then(ok, () => ok([])), { once: true });
       input.addEventListener('cancel', () => ok([]), { once: true });
       input.click();
     });
@@ -686,7 +693,7 @@ async function main(): Promise<void> {
       if (armed && f && sel.isOffline(rt.state, f) && performance.now() - rightAt > 500) void relink(f);
     });
   });
-  // drop files anywhere on the window ("or drop them here"); Chrome hands file handles too
+  // drop files anywhere on the window ("or drop them here"); Chrome hands file handles too, the app their paths
   document.addEventListener('dragover', (e) => {
     if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
   });
@@ -697,25 +704,19 @@ async function main(): Promise<void> {
     // a problem report dropped on the studio opens as one (File ▸ Open Report…)
     const zipped = [...dt.files].find((f) => /\.zip$/i.test(f.name));
     if (zipped) return void zipped.arrayBuffer().then((b) => diagnostics.openReport(new Uint8Array(b)));
-    const items = [...dt.items].filter((i) => i.kind === 'file');
-    const handles = items.map((i) => (i as DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }).getAsFileSystemHandle?.() ?? Promise.resolve(null));
-    const files = fromFileList(dt.files);
-    void Promise.all(handles).then((hs) => {
-      const byName = new Map(hs.filter((h): h is FileSystemFileHandle => h?.kind === 'file').map((h) => [h.name, h]));
-      return openFiles(files.map((f) => ({ ...f, ...(byName.get(f.name) ? { handle: byName.get(f.name)! } : {}) })));
-    });
+    void files.fromDrop(dt).then((fs) => openFiles(fs));
   });
 
   // ── the host's actions in the studio's menus (CHB-027: the top bar folded into File and View; Edit has Undo and
   //    Redo already). Hidden file inputs stay for browsers without the File System Access API, and for tests. ──
   const fileInput = el('input', { type: 'file', id: 'file', multiple: '', hidden: '', accept: SCAN_EXTENSIONS.map((x) => `.${x}`).join(',') });
   fileInput.addEventListener('change', () => {
-    void openFiles(fromFileList(fileInput.files ?? []));
+    void files.fromInput([...(fileInput.files ?? [])]).then((fs) => openFiles(fs));
     fileInput.value = '';
   });
   const folderInput = el('input', { type: 'file', id: 'folder', webkitdirectory: '', multiple: '', hidden: '' });
   folderInput.addEventListener('change', () => {
-    void openFiles(fromFileList(folderInput.files ?? []));
+    void files.fromInput([...(folderInput.files ?? [])]).then((fs) => openFiles(fs));
     folderInput.value = '';
   });
   // CHB-047 OUT-5: a printer profile for his library (the Output panel's "Add printer profile…")
@@ -726,7 +727,10 @@ async function main(): Promise<void> {
     if (f) void f.arrayBuffer().then((b) => importPrinter(new Uint8Array(b)));
   });
   document.body.append(fileInput, folderInput, printerInput);
-  let lastDir = hasDirectoryPicker() ? await kv.get<FileSystemDirectoryHandle>('handles', 'last-folder').catch(() => undefined) : undefined;
+  // the last folder: kept only where it can be opened again (a directory handle in Chromium, a path in the app); one
+  // of the other kind (the library moved between them) is not offered
+  const kept = files.canPickFolder ? await kv.get<FolderRef>('handles', 'last-folder').catch(() => undefined) : undefined;
+  let lastDir = kept && (files.kind === 'native') === ('nativeFolder' in kept) ? kept : undefined;
   if (host.settings) host.settings.dust = !!rt.store.peek(['prefs', 'dust']);
   const layouts = (): { id: string; label: string }[] => [
     ...Object.keys(LAYOUTS).map((v) => ({ id: v, label: v === def.id ? def.label : v[0]!.toUpperCase() + v.slice(1) })),
@@ -735,29 +739,30 @@ async function main(): Promise<void> {
   ];
   const hostActions: StudioHost = {
     openFiles: async () => {
-      if (!hasFilePicker()) return fileInput.click();
-      const files = await chooseFiles(true);
-      if (files.length) await openFiles(files);
+      if (!files.canPickFiles) return fileInput.click();
+      const fs = await chooseFiles(true);
+      if (fs.length) await openFiles(fs);
     },
     openFolder: async () => {
-      if (!hasDirectoryPicker()) return folderInput.click();
+      if (!files.canPickFolder) return folderInput.click();
       try {
-        const dir = await pickDirectory();
+        const dir = await files.pickFolder();
+        if (!dir) return;
         await kv.put('handles', 'last-folder', dir);
         lastDir = dir;
-        studio.setHost({ ...hostActions, folder: dir.name });
-        await openFiles(await listScans(dir));
+        studio.setHost({ ...hostActions, folder: files.folderName(dir) });
+        await openFiles(await files.listScans(dir));
       } catch (e) {
-        if ((e as Error)?.name !== 'AbortError') status(plainMsg(e), { error: true, detail: `Technical: ${msgOf(e)}` });
+        status(plainMsg(e), { error: true, detail: `Technical: ${msgOf(e)}` });
       }
     },
-    // the last folder (Chrome keeps the handle; reading it again needs a click)
+    // the last folder (Chrome keeps the handle, reading it again needs a click; the app keeps the path)
     reopenFolder: async () => {
       if (!lastDir) return;
-      if (!(await reconnect(lastDir))) return status(`no access to ${lastDir.name}`, { error: true });
-      await openFiles(await listScans(lastDir));
+      if (!(await files.reconnectFolder(lastDir).catch(() => false))) return status(`no access to ${files.folderName(lastDir)}`, { error: true });
+      await openFiles(await files.listScans(lastDir));
     },
-    folder: lastDir?.name ?? null,
+    folder: lastDir ? files.folderName(lastDir) : null,
     exportFrames: (req: ExportRequestOf) => exportFrames(req),
     addPrinterProfile: () => printerInput.click(),
     printers: [],
@@ -941,7 +946,8 @@ async function main(): Promise<void> {
   }
 
   // ── service worker (offline start) ──
-  if ('serviceWorker' in navigator && !q.has('nosw')) {
+  // the app serves the studio from its own files: no service worker (nothing to keep for offline)
+  if ('serviceWorker' in navigator && !q.has('nosw') && !native) {
     swFacts.state = 'registering';
     void navigator.serviceWorker.register('/sw.js').then((reg) => {
       watchServiceWorker(journal, navigator.serviceWorker, reg);

@@ -15,6 +15,8 @@ import {
   type ByteSink, type DirHandleLike, type EncodedFile, type ExportProgress, type Lcms, type PrinterOut,
 } from '@chromobench/output';
 import type { StudioEngine } from './studio-engine.ts';
+import { nativeApi } from '../storage/native-api.ts';
+import { joinPath, NativeSink } from '../storage/native-sink.ts';
 
 /** The engine an export runs on: the studio's (StudioEngine: export images at other sizes), or one without them (the mock: the working size). */
 export type ExportEngine = Engine & Partial<Pick<StudioEngine, 'openExport' | 'closeExport' | 'sizes' | 'graph'>>;
@@ -181,11 +183,15 @@ export interface BatchDeps {
   onFile?(x: Exported, data: Uint8Array | null): void;
 }
 
+/** The page has a click behind it now (a dialog it opens is one he asked for); true where the browser cannot tell. */
+const userActive = (): boolean => (globalThis as { navigator?: { userActivation?: { isActive: boolean } } }).navigator?.userActivation?.isActive ?? true;
+
 const isAbort = (e: unknown): boolean => (e as Error)?.name === 'AbortError' || /E_CANCELLED/.test(String((e as Error)?.message ?? e));
 
 /**
  * The export of frames with his settings (StudioHost.exportFrames, CHB-047): where to first — one file: the save
- * dialog; several: a folder; without those (or for an agent without a click): downloads; 'memory': nothing written —
+ * dialog; several: a folder (in the Mac app its own dialogs, written straight to disk, CHB-050); without those (or for
+ * an agent without a click): downloads; 'memory': nothing written —
  * then one frame after another, the export images of a file shared by its frames and let go at the end. One result
  * per frame; a failure does not stop the others; Cancel stops after the part in flight (no partial file is left).
  */
@@ -197,7 +203,24 @@ export async function exportBatch(deps: BatchDeps, req: ExportRequestOf): Promis
   // where to: before any other await (the pickers need the click's user activation)
   let dir: DirHandleLike | null = null;
   let single: ByteSink | null = null;
-  if (req.to === 'files' && frames.length) {
+  const native = nativeApi();
+  let nativeDir: string | null = null;
+  if (req.to === 'files' && frames.length && native && userActive()) {
+    // the Mac app: its save or folder dialog; closing it exports nothing. An agent's run (no click) downloads, as in
+    // the browser, so no dialog opens that he did not ask for.
+    try {
+      if (frames.length > 1) {
+        nativeDir = (await native.pickFolder({ purpose: 'exports', write: true }))?.path ?? null;
+        if (!nativeDir) return [];
+      } else {
+        const path = await native.pickSaveFile({ suggestedName: names[0]!, types: [{ description: `${fmt.label} image`, extensions: [fmt.ext] }] });
+        if (!path) return [];
+        single = await NativeSink.open(native, path);
+      }
+    } catch {
+      // the dialog or the file failed: downloads instead
+    }
+  } else if (req.to === 'files' && frames.length) {
     const w = globalThis as { showDirectoryPicker?: (o: unknown) => Promise<DirHandleLike> };
     try {
       if (frames.length > 1 && w.showDirectoryPicker) dir = await w.showDirectoryPicker({ id: 'exports', mode: 'readwrite' });
@@ -229,7 +252,7 @@ export async function exportBatch(deps: BatchDeps, req: ExportRequestOf): Promis
       const { id, f } = frames[i]!;
       const file = names[i]!;
       req.onProgress({ at: i + 1, total: frames.length, file, phase: 'plan', tilesDone: 0, tilesTotal: 0, results: [...results] });
-      const sink: ByteSink = single ?? (dir ? await opfsSink(file, { root: dir, sync: false }) : new MemorySink());
+      const sink: ByteSink = single ?? (nativeDir && native ? await NativeSink.open(native, joinPath(nativeDir, file)) : dir ? await opfsSink(file, { root: dir, sync: false }) : new MemorySink());
       try {
         const x = await exportPrint({
           engine: deps.engine, graph: f.graph, doc: deps.doc(id)!, sha: f.sha, name: f.name, fileName: file, settings: req.settings, sink, sources, signal: req.signal,
