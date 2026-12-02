@@ -90,7 +90,7 @@ export function gaussianBlur(src: Float32Array, w: number, h: number, sigma: num
     for (let j = 0; j < n; j++) {
       const kj = k[j]!;
       const r = yi[y + j]! * w;
-      for (let x = 0; x < w; x++) acc[x] += kj * tmp[r + x]!;
+      for (let x = 0; x < w; x++) acc[x] = acc[x]! + kj * tmp[r + x]!;
     }
     out.set(acc, y * w);
   }
