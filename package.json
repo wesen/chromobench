@@ -16,7 +16,9 @@
     "gen:check": "node tools/gen-docs/main.ts --check",
     "contract:check": "node tools/gen-docs/contract-check.ts",
     "fixtures": "node tools/fixtures/make-m1.ts",
-    "demo:m1": "node tools/scripts/m1-headless.ts"
+    "demo:m1": "node tools/scripts/m1-headless.ts",
+    "test:desktop": "pnpm --filter @chromobench/desktop build && playwright test -c apps/desktop/playwright.config.ts",
+    "desktop": "pnpm --filter @chromobench/desktop start"
   },
   "devDependencies": {
     "@chromobench/contract": "workspace:*",

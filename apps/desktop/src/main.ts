@@ -8,6 +8,7 @@
 //   CHROMOBENCH_USER_DATA  the app's data folder (tests: a fresh profile)
 //   CHROMOBENCH_HIDDEN=1   no window on screen and no Dock icon (tests on someone's desktop take no focus)
 //   CHROMOBENCH_QUERY      a query string for the studio (?engine=gpu, ?long=…)
+//   CHROMOBENCH_DOWNLOADS  where downloads go (default ~/Downloads; tests: a temp folder)
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { existsSync, statSync } from 'node:fs';
@@ -22,6 +23,7 @@ const hidden = env['CHROMOBENCH_HIDDEN'] === '1';
 const devUrl = env['CHROMOBENCH_URL'] || null;
 
 if (env['CHROMOBENCH_USER_DATA']) app.setPath('userData', resolve(env['CHROMOBENCH_USER_DATA']));
+if (env['CHROMOBENCH_DOWNLOADS']) app.setPath('downloads', resolve(env['CHROMOBENCH_DOWNLOADS']));
 app.setName('Chromobench');
 
 // before ready: app:// is a standard, secure scheme (a secure context: WebGPU, OPFS, IndexedDB, module workers)

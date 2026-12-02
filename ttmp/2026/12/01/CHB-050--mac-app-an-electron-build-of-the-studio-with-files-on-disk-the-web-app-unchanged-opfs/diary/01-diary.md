@@ -226,3 +226,69 @@ the GPU engine on `apple metal-3` ("Fast (graphics card)"), OPFS and IndexedDB, 
 - IPC channels: `app:info` (sync), `fs:pickFiles`, `fs:pickFolder`, `fs:pickSaveFile`, `fs:listFolder`, `fs:stat`,
   `fs:read`, `fs:granted`, `fs:adopt`, `fs:openWrite`, `fs:write`, `fs:close`, `fs:abort`, `fs:reveal`.
 - Data: `<userData>/grants.json` (`~/Library/Application Support/Chromobench/` when packaged).
+
+## Step 3: the end-to-end test of the real app
+
+`apps/desktop/test/electron/app.spec.ts` launches the built app with Playwright's Electron support, hidden
+(`CHROMOBENCH_HIDDEN=1`: no window, no Dock icon, so a test on the owner's Mac takes no focus) and with a fresh
+profile. Only the native dialogs are replaced, in the main process (`app.evaluate(({ dialog }) => …)`); the origin,
+preload, grants and disk I/O are the real ones. Three tests, all passing in ~19 s on the M1 Max.
+
+### Prompt Context
+
+(continuing the request of Step 1)
+
+### What I did
+
+- `apps/desktop/playwright.config.ts` (its own config: no web servers, one worker) and the root script
+  `pnpm test:desktop` (builds the studio and the shell, then runs it); `pnpm desktop` starts the app.
+- `CHROMOBENCH_DOWNLOADS` in `main.ts`, so the test's downloads do not land in the real `~/Downloads`.
+- The spec: synthetic scans from `e2e/make-scenes.ts` into a temp folder;
+  1. `app://studio/`, secure context, API version 1, no service worker, the engine label on the Mac's GPU, reading
+     `/etc/hosts` refused with `E_NATIVE_DENIED`, no page errors;
+  2. `file.open` through the (stubbed) open dialog opens two files; after a restart with the same profile the library
+     lists both, selecting the one not shown reads its file by path, no dialog is asked, no "Where is …?" appears;
+  3. Mod+E and a click on Export: the save dialog, a little-endian TIFF on disk, nothing else in the folder (the
+     `.partial` was renamed); an agent's `output.export` without a click: no dialog, a download in the downloads folder.
+
+### Why
+
+- The grants and the reopen-without-asking are the point of the app; only a restart with the same profile shows them.
+
+### What worked
+
+- `3 passed (18.9s)`.
+
+### What didn't work
+
+- Test 3's agent export first returned `[]`: the app offered its save dialog (my stub cancelled). The cause is
+  Playwright: `page.evaluate` runs as a user gesture (CDP `userGesture: true`), so every evaluate gives the page a
+  fresh transient activation. Waiting for `navigator.userActivation.isActive === false` with `expect.poll` never
+  ended (`Timeout 15000ms exceeded`): each poll was itself an evaluate. Fix: the export starts from a `setTimeout`
+  in the page 6.5 s later, and the test waits on the disk from Node.
+
+### What I learned
+
+- In tests of anything gated on `navigator.userActivation`, Playwright's `evaluate` counts as a click.
+
+### What was tricky to build
+
+- Replacing Electron's dialogs from the test: `app.evaluate` gets the main process's `electron` module; the bundled
+  main reads `import_electron.dialog.showOpenDialog` at call time, so assigning to the module object takes effect.
+
+### What warrants a second pair of eyes
+
+- The app decides "a click is behind this" exactly as the browser does (transient activation, ~5 s). An agent's export
+  that starts within 5 s of a click in the page will open the save dialog. Same as Chrome's pickers.
+
+### What should be done in the future
+
+- Packaging (Step 4).
+
+### Code review instructions
+
+- `pnpm test:desktop`.
+
+### Technical details
+
+- The spec's profile, scans, exports and downloads live in one `mkdtemp` folder under the OS temp dir.
