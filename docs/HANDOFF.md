@@ -169,6 +169,7 @@ agent); `P9_SHOTS=<dir>` writes its screenshots there.
 | `packages/dsl/` | the agent DSL run in a QuickJS sandbox (`frame`, transactions, `cb.looks`, `wb`); `generated/instructions.md` is what the agent reads |
 | `packages/agent/` | agent integration (chat transports, the worker client, the bridge client) |
 | `bridge/` | Go server for external agents (MCP) |
+| `apps/desktop/` | the Mac app (CHB-050): Electron around the built studio, files on disk (`README.md` there) |
 | `e2e/` | Playwright specs for the studio; `scenes.ts` synthetic scenes |
 | `tools/` | doc generation, lint checks, goldens, fixtures, `wgsl-check`, scripts |
 | `docs/reference/` | generated reference docs (ops) |
@@ -487,6 +488,23 @@ Ticket `ttmp/2026/11/15/CHB-047--…/` (spec `design-doc/01-…`, diary `diary/0
   `output.export`, `output.cancel`, `output.addPrinterProfile`. A 24 MP camera file exports at its own size in ≈ 8.3 s
   on the M1 Max (4.6 s of it the decode), within a 512 MiB GPU budget.
 - **The cam16-ucs knee** runs on the GPU (`kernels/pointwise.wgsl`, `c16Knee`). Soft proofing is still open.
+
+## 9e. The Mac app (CHB-050)
+
+Ticket `ttmp/2026/12/01/CHB-050--…/` (design `design-doc/01-…`, diary `diary/01-diary.md`); `apps/desktop/README.md`.
+
+- **One build, two hosts.** The web app is unchanged. `apps/desktop` wraps the same `apps/studio/dist` in Electron
+  45 and serves it at `app://studio` (a secure context: WebGPU on Metal, OPFS, IndexedDB). The studio detects
+  `window.chromobenchNative` (`apps/studio/src/storage/native-api.ts`) and then uses `nativeFiles(api)` instead of
+  `browserFiles()` (`storage/files.ts`): the app's dialogs, paths on disk kept in the library (a frame opens again
+  after a restart without a permission click), drops by path, exports written to disk (`storage/native-sink.ts`).
+- **Why not WKWebView/Safari:** WebGPU in WebKit exists only on macOS 26 (Tahoe) and later; the owner's Mac runs
+  15.6. Electron carries Chromium's WebGPU (Dawn → Metal), the stack measured in Chrome.
+- **Security:** the page reaches only files and folders he chose (`apps/desktop/src/grants.ts`, kept in
+  `grants.json`); writes go to a hidden `.partial` renamed on close.
+- **Commands:** `pnpm desktop` (start), `pnpm test:desktop` (end-to-end, hidden window), `pnpm --filter
+  @chromobench/desktop app` (`apps/desktop/release/mac-arm64/Chromobench.app`, ad-hoc signed; another Mac needs
+  right-click ▸ Open until it is signed and notarized).
 
 ## 10. Things that live outside the repository
 

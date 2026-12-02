@@ -12,10 +12,10 @@
 - [x] Desktop: main process (window, menus, navigation lock, permissions, IPC with sender checks, downloads, single instance) and preload <!-- t:d008 -->
 - [x] Desktop: build script (esbuild), launch, check WebGPU (Metal), OPFS, IndexedDB, workers, WASM under app:// <!-- t:d009 -->
 - [x] Desktop: end-to-end test with Playwright's Electron support (hidden window): open by dialog, reopen after restart without a prompt, export to disk <!-- t:d010 -->
-- [ ] Packaging: electron-builder .app (unsigned), launched and checked <!-- t:d011 -->
-- [ ] Boundary rule for apps/desktop, tsconfig include, root scripts, desktop README, HANDOFF section <!-- t:d012 -->
+- [x] Packaging: electron-builder .app (unsigned), launched and checked <!-- t:d011 -->
+- [x] Boundary rule for apps/desktop, tsconfig include, root scripts, desktop README, HANDOFF section <!-- t:d012 -->
 - [ ] Checks: typecheck, lint, gen:check, vitest, goldens, browser suite <!-- t:d013 -->
-- [ ] Open: signing and notarization (Developer ID) for other Macs <!-- t:d014 -->
+- [ ] Open: signing and notarization (Developer ID) for other Macs; turn the hardened runtime back on with its entitlements <!-- t:d014 -->
 - [ ] Open: Finder integration (Open With, drop on the Dock icon: open-file) <!-- t:d015 -->
 - [ ] Open: the Go bridge (MCP) started by the app or folded into the main process <!-- t:d016 -->
 - [ ] Open: library on disk (catalog/sidecars) instead of IndexedDB; native LibRaw decode <!-- t:d017 -->

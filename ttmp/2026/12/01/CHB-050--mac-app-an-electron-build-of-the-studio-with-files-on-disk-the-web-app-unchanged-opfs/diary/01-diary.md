@@ -292,3 +292,67 @@ preload, grants and disk I/O are the real ones. Three tests, all passing in ~19 
 ### Technical details
 
 - The spec's profile, scans, exports and downloads live in one `mkdtemp` folder under the OS temp dir.
+
+## Step 4: packaging (Chromobench.app), docs
+
+electron-builder makes `apps/desktop/release/mac-arm64/Chromobench.app` (260 MB, the built studio in
+`Contents/Resources/studio`, the shell in `app.asar`). Launched as a packaged app (hidden, outside the repository's
+cwd) it reported `{"packaged":true,"name":"Chromobench","href":"app://studio/","native":true,
+"engine":"GPU · apple metal-3 · 4000 px"}`.
+
+### Prompt Context
+
+(continuing the request of Step 1)
+
+### What I did
+
+- Icon: `apps/studio/public/icon.svg` rendered to 1024 px with Quick Look (`qlmanage -t -s 1024`) →
+  `apps/desktop/resources/icon.png` (electron-builder makes the .icns).
+- `package.json` `build`: `mac.identity: "-"` (ad-hoc signature), `mac.hardenedRuntime: false`,
+  `electronLanguages: ["en", "de"]`, `author`.
+- `apps/desktop/README.md`; HANDOFF §4 (repository map) and a new §9e.
+- Checks: `pnpm typecheck`, `pnpm lint` (boundaries 544 file checks), `pnpm gen:check` (26 files), `pnpm test`
+  (164 files passed, 1 skipped; 3628 tests passed, 20 skipped), goldens 68/68.
+
+### Why
+
+- Ad-hoc signing gives a valid code seal without a certificate; with `identity: null` the bundle failed verification.
+- The hardened runtime matters only for notarization; with an ad-hoc signature it can stop the app from loading its
+  own frameworks (library validation), so it is off until there is a Developer ID.
+
+### What worked
+
+- `codesign --verify --deep --strict` passes; the packaged app runs on Metal.
+
+### What didn't work
+
+- `identity: null`: `codesign --verify --deep` → "code has no resources but signature indicates they must be present"
+  (only the Electron binary's linker signature, `Identifier=Electron`).
+- `identity: "-"` with the default hardened runtime: electron-builder warned "ad-hoc signing with hardenedRuntime
+  enabled requires the com.apple.security.cs.disable-library-validation entitlement to prevent app launch failures".
+- My first launch of the packaged binary used a relative `executablePath` with `cwd: '/'`: `spawn … ENOENT`.
+
+### What I learned
+
+- Trimming Chromium's locales saves only ~8 MB (268 → 260 MB); the Electron framework is the bulk.
+
+### What was tricky to build
+
+- Nothing beyond the signing settings.
+
+### What warrants a second pair of eyes
+
+- The app is not notarized: on another Mac it is quarantined (right-click ▸ Open, or remove the quarantine attribute).
+
+### What should be done in the future
+
+- Developer ID signing + notarization with the hardened runtime (and its entitlements), a DMG for the photographer.
+
+### Code review instructions
+
+- `pnpm --filter @chromobench/desktop app && open apps/desktop/release/mac-arm64/Chromobench.app`.
+
+### Technical details
+
+- electron-builder found no runtime `node_modules` to pack (the shell is bundled): the asar holds `build/` and
+  `package.json` only.

@@ -42,10 +42,16 @@
       "target": [
         "dir"
       ],
-      "identity": null,
+      "identity": "-",
       "extendInfo": {
         "NSHumanReadableCopyright": "chromobench"
-      }
-    }
-  }
+      },
+      "hardenedRuntime": false
+    },
+    "electronLanguages": [
+      "en",
+      "de"
+    ]
+  },
+  "author": "chromobench"
 }

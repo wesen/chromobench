@@ -7,3 +7,4 @@
 - Studio: FilesHost (browser and native), the native API contract, NativeSink; main.ts and export.ts through them; web app unchanged
 - Desktop: grants, fsops, app:// serving, main process, preload, build; first launch: app://studio on Metal, OPFS, IndexedDB
 - Desktop: end-to-end test with Playwright's Electron support (pnpm test:desktop): app:// + engine, reopen after restart without asking, export to disk and agent download
+- Packaging: Chromobench.app (electron-builder, ad-hoc signed, icon), desktop README, HANDOFF §9e
