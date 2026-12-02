@@ -153,7 +153,7 @@ the GPU engine on `apple metal-3` ("Fast (graphics card)"), OPFS and IndexedDB, 
   `grants.json` written atomically with mode 0600; 20 000 file grants at most, oldest out; `check()` throws
   `E_NATIVE_DENIED`).
 - `src/fsops.ts`: `listFolder` (depth, extension filter in any case, hidden entries skipped, linked files followed,
-  linked folders not), `entryOf`, `Writes` (begin → hidden `.name.chromobench-partial`, positional writes with a loop
+  linked folders not), `entryOf`, `Writes` (begin → hidden `.name.chromobench-partial` (since Step 5 `.name.<random>.chromobench-partial`, created new), positional writes with a loop
   on short writes, `finish` truncates + fsyncs + renames, `abort` deletes, `abortAll(owner)` for a closed window).
 - `src/serve.ts`: `fileFor` (URL → file under the root; `/` → index.html; decoded path checked against the root after
   normalising), `serve` (stream, MIME incl. `application/wasm`, 404/403, HEAD).
@@ -358,3 +358,27 @@ cwd) it reported `{"packaged":true,"name":"Chromobench","href":"app://studio/","
 
 - electron-builder found no runtime `node_modules` to pack (the shell is bundled): the asar holds `build/` and
   `package.json` only.
+
+## Step 5: review fixes (PR #3): the partial file
+
+Codex's review of PR #3 found two problems in `Writes` (`apps/desktop/src/fsops.ts`), both real.
+
+### What I did
+
+- **Symlink (P1):** `begin()` opened `.name.chromobench-partial` with `'w'`. That flag follows a symlink and truncates
+  whatever it points to. `fs:openWrite` checks the grant on the target, but not on the partial name, so a link planted
+  there could empty a file outside every grant. Now the partial file has a random part
+  (`.name.<12 hex>.chromobench-partial`) and is opened with `O_CREAT | O_EXCL | O_NOFOLLOW`. It is always a new file,
+  never something already there.
+- **Failed finish (P2):** `finish()` dropped the handle before truncate, sync and rename. If one of those failed (the
+  target is a folder: `EISDIR`; a full disk), the partial file stayed behind and nothing could reach it.
+  `NativeSink.close()` marks itself done first, so the sink's own abort could not reach it either. Now `finish()`
+  deletes the partial file before it rethrows.
+- **Tests:**
+  - A link under the old fixed name and under a tagged name: the file outside stays intact.
+  - Finishing onto a folder: the error is thrown, and no partial file and no open write remain.
+
+### Code review instructions
+
+- `apps/desktop/src/fsops.ts` (`CREATE_NEW`, `begin`, `finish`), `apps/desktop/test/fsops.test.ts`.
+- Checks: `pnpm exec vitest run apps/desktop/test` (21 passed), typecheck, lint, `pnpm test:desktop` (4/4).

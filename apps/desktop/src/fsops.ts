@@ -1,9 +1,13 @@
 // The file operations behind the native API (CHB-050): listing a folder, a file's entry, and banded writing. Plain
 // Node, no Electron, so they are tested directly; main.ts checks the grants before calling any of these.
 //
-// Writing goes to a hidden partial file beside the target ('.name.chromobench-partial') and is renamed onto the
-// target on close: a cancelled or failed export never destroys an existing file of that name.
+// Writing goes to a hidden partial file beside the target ('.name.<random>.chromobench-partial') and is renamed onto
+// the target on close: a cancelled or failed export never destroys an existing file of that name. The partial file is
+// created new (O_EXCL, O_NOFOLLOW) under a random name, so nothing already in the folder (a symlink planted under the
+// name, a stale partial) can redirect the write outside the granted target.
 
+import { randomBytes } from 'node:crypto';
+import { constants } from 'node:fs';
 import { open, readdir, rename, rm, stat, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 
@@ -58,8 +62,11 @@ export async function listFolder(root: string, o: { depth: number; extensions: r
   return out.sort((a, b) => a.relPath.localeCompare(b.relPath));
 }
 
-/** The partial file a write goes to before it becomes `target`. */
-export const partialOf = (target: string): string => join(dirname(target), `.${basename(target)}.chromobench-partial`);
+/** A partial file a write goes to before it becomes `target` (`tag`: random per write). */
+export const partialOf = (target: string, tag: string): string => join(dirname(target), `.${basename(target)}.${tag}.chromobench-partial`);
+
+/** create only: fails when anything exists under the name, a symlink included */
+const CREATE_NEW = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 
 interface Open {
   target: string;
@@ -76,8 +83,8 @@ export class Writes {
   get count(): number { return this.open.size; }
 
   async begin(target: string, owner = 0): Promise<number> {
-    const partial = partialOf(target);
-    const fh = await open(partial, 'w', 0o644);
+    const partial = partialOf(target, randomBytes(6).toString('hex'));
+    const fh = await open(partial, CREATE_NEW, 0o644);
     const h = this.next++;
     this.open.set(h, { target, partial, fh, owner });
     return h;
@@ -100,17 +107,30 @@ export class Writes {
     }
   }
 
-  /** Truncates to `size`, closes, and moves the partial file onto the target. */
+  /** The partial file of an open write (tests). */
+  partialPath(h: number): string {
+    return this.get(h).partial;
+  }
+
+  /**
+   * Truncates to `size`, closes, and moves the partial file onto the target. When any of that fails (the target is a
+   * folder, the disk is full) the partial file is deleted before the error is thrown: the handle is gone either way.
+   */
   async finish(h: number, size: number): Promise<string> {
     const o = this.get(h);
     this.open.delete(h);
     try {
-      await o.fh.truncate(size);
-      await o.fh.sync();
-    } finally {
-      await o.fh.close();
+      try {
+        await o.fh.truncate(size);
+        await o.fh.sync();
+      } finally {
+        await o.fh.close();
+      }
+      await rename(o.partial, o.target);
+    } catch (e) {
+      await rm(o.partial, { force: true }).catch(() => undefined);
+      throw e;
     }
-    await rename(o.partial, o.target);
     return o.target;
   }
 

@@ -28,6 +28,7 @@ export class NativeSink implements ByteSink {
     if (offset + chunk.length > this.n) throw Object.assign(new Error('writeAt past the end'), { code: 'E_SINK' });
     await this.api.write(this.h, offset, chunk);
   }
+  /** On failure the app has already deleted the partial file (Writes.finish), so a later abort has nothing to do. */
   async close(): Promise<void> {
     if (this.done) return;
     this.done = true;

@@ -1,5 +1,5 @@
 // CHB-050: listing folders and writing exports in the Mac app.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -50,7 +50,8 @@ describe('Writes', () => {
     await w.write(h, 4, new Uint8Array([5, 6]));
     await w.write(h, 1, new Uint8Array([9]));
     expect(existsSync(target)).toBe(false);
-    expect(existsSync(partialOf(target))).toBe(true);
+    expect(w.partialPath(h)).toMatch(/\/\.out\.tif\.[0-9a-f]{12}\.chromobench-partial$/);
+    expect(existsSync(w.partialPath(h))).toBe(true);
     // a longer write earlier is cut to the size given at close
     await w.write(h, 6, new Uint8Array([0, 0, 0]));
     expect(await w.finish(h, 6)).toBe(target);
@@ -71,6 +72,39 @@ describe('Writes', () => {
     await w.abort(h);
     expect(readFileSync(target, 'utf8')).toBe('old');
     expect(readdirSync(r)).toEqual(['keep.png']);
+  });
+
+  it('never follows a symlink or reuses a file under a partial name (a planted link cannot truncate another file)', async () => {
+    const r = tmp();
+    const outside = join(tmp(), 'precious.txt');
+    writeFileSync(outside, 'keep me');
+    const target = join(r, 'out.tif');
+    // links planted under the old fixed partial name and under a guessed tagged name
+    symlinkSync(outside, join(r, '.out.tif.chromobench-partial'));
+    symlinkSync(outside, partialOf(target, 'aaaaaaaaaaaa'));
+    const w = new Writes();
+    const h = await w.begin(target);
+    expect(w.partialPath(h)).not.toBe(partialOf(target, 'aaaaaaaaaaaa'));
+    await w.write(h, 0, new Uint8Array([1, 2, 3]));
+    await w.finish(h, 3);
+    expect(readFileSync(outside, 'utf8')).toBe('keep me');
+    expect([...readFileSync(target)]).toEqual([1, 2, 3]);
+    expect(lstatSync(join(r, '.out.tif.chromobench-partial')).isSymbolicLink()).toBe(true);
+  });
+
+  it('a failed finish (the target is a folder) deletes the partial file and leaves nothing open', async () => {
+    const r = tmp();
+    const target = join(r, 'out.tif');
+    mkdirSync(join(target, 'inside'), { recursive: true });
+    const w = new Writes();
+    const h = await w.begin(target);
+    await w.write(h, 0, new Uint8Array([1, 2, 3]));
+    const partial = w.partialPath(h);
+    await expect(w.finish(h, 3)).rejects.toThrow();
+    expect(existsSync(partial)).toBe(false);
+    expect(readdirSync(r)).toEqual(['out.tif']);
+    expect(w.count).toBe(0);
+    await w.abort(h); // nothing left to abort
   });
 
   it('abortAll ends one owner\'s writes (a window closed) and refuses bad offsets', async () => {
