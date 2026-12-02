@@ -505,6 +505,21 @@ Ticket `ttmp/2026/12/01/CHB-050--…/` (design `design-doc/01-…`, diary `diary
 - **Commands:** `pnpm desktop` (start), `pnpm test:desktop` (end-to-end, hidden window), `pnpm --filter
   @chromobench/desktop app` (`apps/desktop/release/mac-arm64/Chromobench.app`, ad-hoc signed; another Mac needs
   right-click ▸ Open until it is signed and notarized).
+- **Native LibRaw (CHB-051):** `node apps/desktop/native/build.ts` builds `chromobench-libraw` (LibRaw 0.22.1 with
+  OpenMP; needs Homebrew `llvm` and `libomp`, macOS 15+). The app runs it for camera RAW (a 24 MP NEF opens in
+  ~2.4 s instead of ~5.4 s); without it, or with `?nativeRaw=0`, the WebAssembly LibRaw. Photo-mode output differs
+  from the WebAssembly build in a few AHD pixels (powf rounding), scan mode is identical
+  (`packages/ingest/test/native-libraw.test.ts`).
+
+## 9f. Import and export performance (CHB-051)
+
+- The engine worker keeps LibRaw's output of recently opened camera RAWs (`apps/studio/src/host/raw-cache.ts`,
+  640 MB, `?rawCache=MB`): a full-size export starts from it (24 MP: TIFF 9.8 → 5.4 s, JPEG 7.6 → 3.4 s).
+- The decode paths are warmed at idle after boot (`?nowarm` skips): the first file opens ~0.7 s sooner.
+- Dust detection's kernels give the same results 3.3× faster (93 MB scan: 42.5 → 12.9 s); the Gaussian blur is
+  now most of it (a GPU version is the next step).
+- `BENCH=1 npx vitest run apps/studio/test/decode-bench.test.ts --pool=forks --silent=false` times the decode
+  stages on the private files.
 
 ## 10. Things that live outside the repository
 

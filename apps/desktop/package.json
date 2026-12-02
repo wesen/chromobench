@@ -11,8 +11,9 @@
     "build": "pnpm build:studio && pnpm build:shell",
     "start": "pnpm build:shell && electron .",
     "dev": "pnpm build:shell && CHROMOBENCH_URL=http://localhost:4173/ electron .",
-    "app": "pnpm build && electron-builder --mac --dir",
-    "dmg": "pnpm build && electron-builder --mac dmg"
+    "app": "pnpm build && pnpm build:native && electron-builder --mac --dir",
+    "dmg": "pnpm build && pnpm build:native && electron-builder --mac dmg",
+    "build:native": "node native/build.ts"
   },
   "devDependencies": {
     "electron": "45.3.3",
@@ -34,6 +35,10 @@
       {
         "from": "../studio/dist",
         "to": "studio"
+      },
+      {
+        "from": "native/bin/chromobench-libraw",
+        "to": "bin/chromobench-libraw"
       }
     ],
     "asar": true,

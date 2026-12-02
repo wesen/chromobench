@@ -16,6 +16,11 @@ export interface InitJob {
   librawWasmUrl: string;
   /** The raw cache's budget in bytes (CHB-051; default RAW_CACHE_DEFAULT_BYTES, 0 = off). */
   rawCacheBytes?: number;
+  /**
+   * CHB-051: camera RAW goes to the Mac app's native LibRaw (the worker asks the page with a `raw` message; the
+   * WebAssembly LibRaw when that fails).
+   */
+  nativeRaw?: boolean;
   /** Data packs' base URL (default `<origin>/packs/`). */
   packsBase?: string;
   cacheLimit?: number;
@@ -95,6 +100,9 @@ export type ToWorker =
   | { kind: 'register'; sha256: string }
   /** Drops a source and everything computed from it (RefEngine.forgetSource; no reply). */
   | { kind: 'forget'; sha256: string }
+  /** CHB-051: the native LibRaw's reply to a `raw` request (handled at once, not queued: a decode job waits for it) */
+  | { kind: 'rawReply'; rid: number; ok: true; reply: ArrayBuffer }
+  | { kind: 'rawReply'; rid: number; ok: false; error: string }
   /** Makes nodes known to the worker's engine (no reply; ordered before later jobs). */
   | { kind: 'adopt'; defs: NodeDef[] }
   /** Drops a queued job, or aborts a running one between stages (no reply; the job rejects with E_CANCELLED). */
@@ -129,7 +137,9 @@ export type FromWorker =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; error: Diagnostic }
   /** CHB-038: what the worker would have written to its console, for the page's diagnostics journal */
-  | { id: 0; log: WorkerLog };
+  | { id: 0; log: WorkerLog }
+  /** CHB-051: the worker asks the page to run the native LibRaw on a file (answered with a `rawReply`) */
+  | { id: 0; raw: { rid: number; bytes: ArrayBuffer; mode: 'photo' | 'scan' | 'info' } };
 
 /** One event of the worker for the journal (source 'worker'). */
 export interface WorkerLog {

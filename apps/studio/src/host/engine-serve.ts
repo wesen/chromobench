@@ -14,7 +14,7 @@ import {
 } from '@chromobench/contract';
 import { RefEngine, type RefEngineOptions } from '@chromobench/core';
 import { loadDefaultPhysicsData } from '@chromobench/gpu';
-import { LibRawDecoder, setLibRawWasm, type FrameBase, type RawDecoder, type RawImage } from '@chromobench/ingest';
+import { FallbackRawDecoder, LibRawDecoder, NativeLibRawDecoder, setLibRawWasm, type FrameBase, type NativeRawMode, type RawDecoder, type RawImage } from '@chromobench/ingest';
 import { decodeFile, decodePixels, warmUp } from './decode.ts';
 import { RawCache } from './raw-cache.ts';
 import type { FromWorker, InitReply, ToWorker, WireDecoded, WirePixels, WireResult, WorkerLog } from './worker-protocol.ts';
@@ -40,7 +40,7 @@ function macrotasks(): () => Promise<void> {
   });
 }
 
-type Job = Exclude<ToWorker, { kind: 'adopt' | 'cancel' | 'dispose' | 'register' | 'forget' }>;
+type Job = Exclude<ToWorker, { kind: 'adopt' | 'cancel' | 'dispose' | 'register' | 'forget' | 'rawReply' }>;
 
 /** What the studio's hosts use of a reference engine (RefEngine, or TabulatedPreviews over two of them). */
 export type RefLike = Engine & Pick<RefEngine, 'openDecoded' | 'forgetSource'>;
@@ -108,6 +108,16 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
   const cache = new RawCache<RawImage>();
   /** The last 'register' decode per source, waiting for its 'register' message. */
   const decoded = new Map<string, { info: SourceInfo; data: Float32Array; analysis?: { info: SourceInfo; data?: Float32Array } }>();
+  /** CHB-051: native LibRaw requests waiting for the page's reply */
+  const rawWaiting = new Map<number, { ok: (b: Uint8Array) => void; no: (e: Error) => void }>();
+  let rawNext = 1;
+  const nativeRun = (bytes: Uint8Array, mode: NativeRawMode): Promise<Uint8Array> => new Promise((ok, no) => {
+    const rid = rawNext++;
+    rawWaiting.set(rid, { ok, no });
+    // a copy goes to the page (the decode keeps its bytes: DNG tags, the fallback)
+    const buf = bytes.slice().buffer as ArrayBuffer;
+    scope.postMessage({ id: 0, raw: { rid, bytes: buf, mode } } satisfies FromWorker, [buf]);
+  });
   const macrotask = macrotasks();
   const queue: Job[] = [];
   const running = new Map<number, AbortController>();
@@ -139,6 +149,14 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
         if (!raw) {
           setLibRawWasm(job.librawWasmUrl);
           raw = new LibRawDecoder();
+          if (job.nativeRaw) {
+            let told = false;
+            raw = new FallbackRawDecoder(new NativeLibRawDecoder(nativeRun), raw, (e) => {
+              if (told) return;
+              told = true;
+              log('warn', `native LibRaw failed, using the WebAssembly one: ${(e as Error)?.message ?? String(e)}`, { code: 'E_NATIVE_RAW', data: e });
+            });
+          }
         }
         if (job.rawCacheBytes !== undefined) cache.budget = job.rawCacheBytes;
         if (job.engine === 'reference') {
@@ -256,6 +274,12 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
         engine?.forgetSource(m.sha256);
         cache.forget(m.sha256);
         return;
+      case 'rawReply': {
+        const w = rawWaiting.get(m.rid);
+        rawWaiting.delete(m.rid);
+        if (w) m.ok ? w.ok(new Uint8Array(m.reply)) : w.no(new Error(m.error));
+        return;
+      }
       case 'cancel': {
         const i = queue.findIndex((j) => j.id === m.id);
         if (i >= 0) {

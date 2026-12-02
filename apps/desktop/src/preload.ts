@@ -17,7 +17,7 @@ async function call<T>(channel: string, ...args: unknown[]): Promise<T> {
   }
 }
 
-const info = (ipcRenderer.sendSync('app:info') ?? null) as { version: string; platform: string } | null;
+const info = (ipcRenderer.sendSync('app:info') ?? null) as { version: string; platform: string; nativeRaw?: boolean } | null;
 
 if (info) {
   const api: NativeApi = {
@@ -46,6 +46,8 @@ if (info) {
     close: (handle: number, size: number) => call<void>('fs:close', handle, size),
     abort: (handle: number) => call<void>('fs:abort', handle),
     reveal: (path: string) => call<void>('fs:reveal', path),
+    // CHB-051: the native LibRaw helper, when the app has one
+    ...(info.nativeRaw ? { decodeRaw: (bytes: Uint8Array, mode: 'photo' | 'scan' | 'info') => call<Uint8Array>('raw:decode', bytes, mode) } : {}),
   };
   contextBridge.exposeInMainWorld('chromobenchNative', api);
 }

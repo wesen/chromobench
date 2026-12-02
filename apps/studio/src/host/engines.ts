@@ -24,6 +24,7 @@ import type { Journal } from '@chromobench/shell';
 import { gpuEvents, watchWorker, workerLog } from './capture.ts';
 import { decodeFile, decodePixels, warmUp } from './decode.ts';
 import { RAW_CACHE_DEFAULT_BYTES, RawCache } from './raw-cache.ts';
+import { nativeApi } from '../storage/native-api.ts';
 import { referenceEngine, type RefLike } from './engine-serve.ts';
 import type { IntegrateToGrey } from './first-print.ts';
 import { ANALYSIS_LONG, StudioEngine, type HostServices } from './studio-engine.ts';
@@ -60,6 +61,8 @@ export interface HostOptions {
   gpuBudgetBytes?: number;
   /** ?rawCache=MB: the raw cache's budget (CHB-051; default RAW_CACHE_DEFAULT_BYTES, 0 = off) */
   rawCacheBytes?: number;
+  /** ?nativeRaw=0: camera RAW through the WebAssembly LibRaw even in the Mac app (CHB-051) */
+  nativeRaw?: boolean;
 }
 
 /**
@@ -258,7 +261,14 @@ export async function createHostEngine(o: HostOptions): Promise<HostEngine> {
   if (client) {
     say('starting the engine worker…');
     try {
-      const init = await client.init({ engine: primary ? 'none' : 'reference', librawWasmUrl, packsBase: new URL('/packs/', location.href).href, sampled: true, mode: refMode, ...REF_CACHE, ...(o.rawCacheBytes !== undefined ? { rawCacheBytes: o.rawCacheBytes } : {}) });
+      // CHB-051: the Mac app's native LibRaw, when it has one (the worker asks through this client)
+      const decodeRaw = o.nativeRaw === false ? undefined : nativeApi()?.decodeRaw;
+      if (decodeRaw) client.nativeRaw = decodeRaw;
+      const init = await client.init({
+        engine: primary ? 'none' : 'reference', librawWasmUrl, packsBase: new URL('/packs/', location.href).href, sampled: true, mode: refMode, ...REF_CACHE,
+        ...(o.rawCacheBytes !== undefined ? { rawCacheBytes: o.rawCacheBytes } : {}), ...(decodeRaw ? { nativeRaw: true } : {}),
+      });
+      if (decodeRaw) journal.info('engine', 'camera RAW: native LibRaw (the Mac app)', { code: 'NATIVE_RAW' });
       if (!primary) primary = new WorkerEngine(client, init.caps!);
     } catch (e) {
       journal.warn('worker', 'the engine worker failed to start: running on the main thread', { code: 'E_WORKER', data: e });

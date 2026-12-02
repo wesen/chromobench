@@ -69,6 +69,12 @@ export interface NativeApi {
 
   /** Shows the file in Finder. */
   reveal(path: string): Promise<void>;
+
+  /**
+   * CHB-051: LibRaw 0.22.1 natively on every core (the app's chromobench-libraw helper) on a file's bytes; the reply
+   * is what packages/ingest NativeLibRawDecoder reads. Absent when the app has no helper.
+   */
+  decodeRaw?(bytes: Uint8Array, mode: 'photo' | 'scan' | 'info'): Promise<Uint8Array>;
 }
 
 /**

@@ -9,6 +9,7 @@
 //   CHROMOBENCH_HIDDEN=1   no window on screen and no Dock icon (tests on someone's desktop take no focus)
 //   CHROMOBENCH_QUERY      a query string for the studio (?engine=gpu, ?long=…)
 //   CHROMOBENCH_DOWNLOADS  where downloads go (default ~/Downloads; tests: a temp folder)
+//   CHROMOBENCH_LIBRAW     the native LibRaw helper (default: Resources/bin in the app, native/bin in the repo); 'off' = none
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { existsSync, statSync } from 'node:fs';
@@ -17,6 +18,7 @@ import { basename, extname, join, resolve } from 'node:path';
 import { Grants } from './grants.ts';
 import { entryOf, listFolder, Writes } from './fsops.ts';
 import { APP_HOST, APP_ORIGIN, APP_SCHEME, serve } from './serve.ts';
+import { findHelper, libRawRunner, type LibRawRunner, type RawMode } from './libraw.ts';
 
 const env = process.env;
 const hidden = env['CHROMOBENCH_HIDDEN'] === '1';
@@ -62,6 +64,17 @@ const isAppUrl = (url: string): boolean => {
 
 let grants: Grants;
 const writes = new Writes();
+/** CHB-051: the native LibRaw helper, when there is one */
+let libraw: LibRawRunner | null = null;
+function startLibRaw(): void {
+  if (env['CHROMOBENCH_LIBRAW'] === 'off') return;
+  const helper = findHelper([
+    env['CHROMOBENCH_LIBRAW'],
+    app.isPackaged ? join(process.resourcesPath, 'bin', 'chromobench-libraw') : undefined,
+    join(app.getAppPath(), 'native', 'bin', 'chromobench-libraw'),
+  ]);
+  if (helper) libraw = libRawRunner(helper);
+}
 let win: BrowserWindow | null = null;
 
 // ── the native API ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -99,7 +112,7 @@ let lastExportDir: string | null = null;
 
 function registerApi(): void {
   ipcMain.on('app:info', (e) => {
-    e.returnValue = isAppUrl(e.senderFrame?.url ?? '') ? { version: app.getVersion(), platform: process.platform } : null;
+    e.returnValue = isAppUrl(e.senderFrame?.url ?? '') ? { version: app.getVersion(), platform: process.platform, nativeRaw: libraw !== null } : null;
   });
 
   handle('fs:pickFiles', async (e, o) => {
@@ -196,6 +209,14 @@ function registerApi(): void {
   handle('fs:abort', async (_e, h) => writes.abort(int(h, 'handle')));
 
   handle('fs:reveal', async (_e, path) => shell.showItemInFolder(grants.check(str(path, 'path'))));
+
+  // CHB-051: LibRaw natively on a file's bytes (no path: nothing on disk is read, so no grant is involved)
+  handle('raw:decode', async (_e, bytes, mode) => {
+    if (!libraw) throw Object.assign(new Error('this app has no native LibRaw'), { code: 'E_NATIVE_RAW' });
+    if (!(bytes instanceof Uint8Array)) throw Object.assign(new Error('bytes must be a Uint8Array'), { code: 'E_NATIVE_ARG' });
+    if (mode !== 'photo' && mode !== 'scan' && mode !== 'info') throw Object.assign(new Error(`bad mode ${String(mode)}`), { code: 'E_NATIVE_ARG' });
+    return libraw.run(bytes, mode as RawMode);
+  });
 }
 
 // ── the window ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -282,6 +303,7 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(() => {
     if (hidden) app.dock?.hide();
     grants = new Grants(join(app.getPath('userData'), 'grants.json'));
+    startLibRaw();
     const root = devUrl ? null : studioRoot();
     if (root) protocol.handle(APP_SCHEME, (req) => serve(root, { url: req.url, method: req.method }));
 

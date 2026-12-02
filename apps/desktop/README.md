@@ -17,7 +17,8 @@ pnpm --filter @chromobench/studio build        # (once, or after studio changes:
 pnpm --filter @chromobench/studio dev &        # development: the Vite dev server …
 pnpm --filter @chromobench/desktop dev         # … loaded in the app (CHROMOBENCH_URL), with hot reload
 pnpm test:desktop                              # end-to-end: the real app, hidden, fresh profile (~20 s)
-pnpm --filter @chromobench/desktop app         # release/mac-arm64/Chromobench.app (ad-hoc signed)
+node apps/desktop/native/build.ts              # the native LibRaw helper (CHB-051; brew install llvm libomp)
+pnpm --filter @chromobench/desktop app         # release/mac-arm64/Chromobench.app (ad-hoc signed, with the helper)
 pnpm --filter @chromobench/desktop dmg         # a .dmg of it
 ```
 
@@ -33,6 +34,8 @@ Unit tests (grants, file operations, the `app://` protocol) run with the rest: `
 | `src/fsops.ts` | listing folders, file entries, banded writes to a hidden `.partial` renamed on close |
 | `src/serve.ts` | `app://studio/…` → files under the built studio, with MIME types |
 | `scripts/build.ts` | esbuild → `build/main.cjs`, `build/preload.cjs` |
+| `src/libraw.ts` | runs the native LibRaw helper (a pool of two, each on every core; time limit) |
+| `native/build.ts`, `native/libraw-helper/main.cpp` | `chromobench-libraw`: LibRaw 0.22.1 (pinned) with OpenMP, linked statically; CHB-051 |
 | `../studio/src/storage/native-api.ts` | the API contract, shared with the studio (types) |
 | `../studio/src/storage/files.ts` | the studio's `FilesHost`: `browserFiles()` or `nativeFiles(api)` |
 
@@ -46,6 +49,7 @@ Unit tests (grants, file operations, the `app://` protocol) run with the rest: `
 | `CHROMOBENCH_DOWNLOADS` | where downloads go (default `~/Downloads`) |
 | `CHROMOBENCH_HIDDEN=1` | no window and no Dock icon (tests: nothing takes the focus) |
 | `CHROMOBENCH_QUERY` | query string for the studio, e.g. `engine=reference` or `long=0` |
+| `CHROMOBENCH_LIBRAW` | the native LibRaw helper's path, or `off` (WebAssembly LibRaw) |
 
 `?web` in the studio's URL turns the native API off inside the app (the browser's way, for comparison).
 

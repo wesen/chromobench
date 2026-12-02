@@ -20,6 +20,9 @@ const out = join(base, 'out');
 const downloads = join(base, 'downloads');
 const profile = join(base, 'profile');
 const NEG = join(scans, 'landscape-negative.tif');
+const CAMERA = join(scans, 'landscape-camera.dng');
+/** CHB-051: the native LibRaw helper, when it is built (node apps/desktop/native/build.ts) */
+const HELPER = join(desktop, 'native/bin/chromobench-libraw');
 const ROLL1 = join(scans, 'roll-12-frame-1.tif');
 
 test.beforeAll(() => {
@@ -142,5 +145,20 @@ test('exports to disk through the save dialog after a click; an agent export wit
   await expect.poll(() => readdirSync(downloads).filter((f) => !f.endsWith('.crdownload')), { timeout: 40_000, intervals: [1000] }).toEqual(['landscape-negative.tif']);
   expect(await hook<{ ok: boolean }[]>(page, 'window.__agentExport')).toMatchObject([{ ok: true }]);
   expect(await asked(app)).toEqual([]);
+  await app.close();
+});
+
+test('a camera RAW opens through the native LibRaw when the helper is built (CHB-051)', async () => {
+  test.skip(!existsSync(HELPER), 'the native LibRaw helper is not built');
+  const { app, page, errors } = await launch();
+  const warnings: string[] = [];
+  page.on('console', (m) => void (/native LibRaw failed|E_NATIVE_RAW/.test(m.text()) && warnings.push(m.text())));
+  expect(await page.evaluate(() => typeof (window as unknown as { chromobenchNative: { decodeRaw?: unknown } }).chromobenchNative.decodeRaw)).toBe('function');
+  await dialogs(app, { open: [CAMERA] });
+  await hook(page, `cb.run('file.open')`);
+  await expect.poll(() => openFrames(page), { timeout: 60_000 }).toContain('landscape-camera.dng');
+  await hook(page, 'cb.idle()');
+  expect(warnings).toEqual([]);
+  expect(errors).toEqual([]);
   await app.close();
 });

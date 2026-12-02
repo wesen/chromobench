@@ -231,3 +231,102 @@ interpreter to optimised code) plus one-time setup. The run makes the hot paths 
 ### Technical details
 
 - Journal row: `RAW_WARM` (worker), `E_RAW_WARM` on failure.
+
+## Step 4: native LibRaw on every core in the Mac app: a 24 MP NEF opens in 2.4 s instead of 5.4 s
+
+LibRaw 0.22.1 — the version of the WebAssembly build — compiled for arm64 with OpenMP, in a helper process the app
+runs on a file's bytes. The engine worker's raw decoder in the app is native first, WebAssembly on failure; its
+requests go through the page (the worker cannot reach the preload's API) and the reply comes back as a transferable.
+
+### Prompt Context
+
+(continuing Step 1's request: "then native libraw with multi-core support")
+
+### What I did
+
+- `apps/desktop/native/build.ts`: fetches LibRaw 0.22.1 (SHA-256 `e676…6726` pinned) into `native/build/`, builds it
+  with `-fopenmp -DLIBRAW_FORCE_OPENMP -DUSE_ZLIB -ffp-contract=off` (Homebrew llvm clang), compiles and links the
+  helper against `libraw.a` and Homebrew's static `libomp.a` (checks that no libomp dylib is linked).
+- `native/libraw-helper/main.cpp` (`chromobench-libraw photo|scan|info`): stdin → LibRaw `open_buffer`, `unpack`, the
+  adapter's photo settings and `dcraw_process` + `dcraw_make_mem_image`, or the raw/colour4/colour3 buffer; reply
+  `CBLR` + JSON header (every value `infoOf` reads; padded so the image is 8-byte aligned) + the image;
+  `CHROMOBENCH_LIBRAW_TIMINGS=1` prints stage times.
+- `packages/ingest/src/libraw/adapter.ts`: `LibRawLike` (what infoOf/photo/scan use), `infoOf`, `imageFrom`,
+  `photoImage`, `scanImage` as functions; `LibRawDecoder` uses them unchanged in behaviour.
+- `packages/ingest/src/libraw/native.ts`: `parseNativeReply`, `replyLibRaw` (the reply answering LibRaw's calls),
+  `NativeLibRawDecoder`, `FallbackRawDecoder`.
+- Studio: `worker-protocol.ts` (`raw` request from the worker, `rawReply` to it, `init.nativeRaw`); `engine-serve.ts`
+  (native-first decoder, one warning on the first fallback); `worker-engine.ts` (`nativeRaw`, `answerRaw`);
+  `engines.ts` (uses `nativeApi().decodeRaw` when present, `NATIVE_RAW` journal row, `?nativeRaw=0`);
+  `native-api.ts` (`decodeRaw?`).
+- Desktop: `src/libraw.ts` (`libRawRunner`: two at once, `OMP_NUM_THREADS` = cores, 120 s limit, error codes),
+  `raw:decode` IPC (bytes only, so no grant), `app:info.nativeRaw`, the preload's `decodeRaw`; packaging puts the helper
+  in `Contents/Resources/bin` (ad-hoc signed with the app).
+- Tests: `packages/ingest/test/native-libraw.test.ts` (parity, where the helper is built), `apps/desktop/test/libraw.test.ts`
+  (5), a fourth desktop e2e test (a camera DNG through the native path, no fallback warning).
+
+### Why
+
+- A helper process rather than a Node addon: a crash in LibRaw cannot take the app down, no build against Electron's
+  headers, and a run can be killed on a time limit.
+- Bytes rather than a path: the worker has the bytes; the helper reads nothing on disk, so the grants are not involved.
+
+### What worked
+
+- Helper, 24 MP NEF photo mode: 1 thread 1216 ms, 2 → 997, 4 → 796, 8 → 731 ms (WebAssembly: 3.6 s). Stages at 8
+  threads: unpack 284 ms (serial), `dcraw_process` 642 → 162 ms, mem image 38 ms.
+- App (dev build), two NEFs, 4 s after ready: WebAssembly 5967 / 5383 ms; native **2749 / 2372 ms**. Exports
+  unchanged (from the raw cache). Packaged app, two launches: 2868 / 2497 and 2689 / 2312 ms; warm-up 405–429 ms.
+- Parity: `RawInfo` and metadata identical on all files; scan mode identical; photo mode 4 (synthetic), 16 and 28
+  (NEFs) of 2.9 M / 73 M samples differ, max 27 / 1006 / 637 of 65535. 1 thread and 10 threads give bit-identical
+  native output.
+- Checks: typecheck, lint, gen:check, vitest 168 files (3650 passed, 23 skipped), goldens 68/68, `test:desktop` 4/4, browser suite on Metal (`CI=1 REAL_GPU=1`, own ports) 177 passed, 2 skipped.
+
+### What didn't work
+
+- Homebrew's LibRaw (0.21.4) links libomp but its AHD ran on one core: `libraw_types.h` undefines
+  `LIBRAW_USE_OPENMP` on macOS for the reentrant build ("Latest XCode works with OpenMP, need to recheck here").
+  `LIBRAW_FORCE_OPENMP` turns it on.
+- First link pulled in `/opt/homebrew/opt/llvm/lib/libomp.dylib` (`-fopenmp` at link time); now compiled with
+  `-fopenmp` and linked without it against `libomp.a`.
+- My first timing loop printed nothing (`/usr/bin/time` output redirected away); timed with wall clocks instead.
+- The first open in the freshly packaged app took 5907 ms (3 s after ready); the next two launches: 2.3–2.9 s.
+  A first-run effect of the new build (not seen again).
+- Photo-mode parity is not bit-exact: AHD's CIELab table is `powf(r, 1/3)` for 65536 entries; Apple's libm and
+  Emscripten's musl differ in the last bit for some, which flips a few homogeneity decisions.
+
+### What I learned
+
+- Homebrew's `libomp.a` is built for macOS 15 (`minos 15.0`): the helper needs macOS 15+.
+- Scaling stops near 4 threads because `unpack` (the NEF's lossless decompression) is serial.
+
+### What was tricky to build
+
+- Keeping one implementation: the reply object answers the same getter calls as the WebAssembly instance, so
+  `infoOf` and the RawImage builders are shared, and the parity test compares only who ran LibRaw.
+- The relay: `rawReply` must be handled as the message arrives, not queued — the decode job waiting for it is the
+  one running.
+
+### What warrants a second pair of eyes
+
+- Copies of a 146 MB reply: helper stdout → one buffer in the main process → IPC → the context bridge → transferred to
+  the worker. Measured cost is inside the 2.4 s; a shared-memory path would save a little more.
+- `FallbackRawDecoder` falls back on any error, including a file LibRaw cannot read: that file is then decoded twice
+  (both fail; the WebAssembly error is reported).
+
+### What should be done in the future
+
+- Bit-exact photo mode: compile musl's `powf` into the helper and patch the one line in `ahd_demosaic.cpp`.
+- Linearise and resample in the helper too (0.4 + 0.6 s of the remaining open time).
+- libomp built for an older macOS if the photographer's Mac is older than 15.
+
+### Code review instructions
+
+- `node apps/desktop/native/build.ts && npx vitest run packages/ingest/test/native-libraw.test.ts apps/desktop/test/libraw.test.ts`
+- `pnpm test:desktop`; `pnpm --filter @chromobench/desktop app`.
+
+### Technical details
+
+- Reply: `CBLR`, u32 1, u32 header length, JSON (libraw, make, model, iso, shutter, aperture, filters, color16,
+  rawWidth/Height/Pitch, left/topMargin, width, height, flip, black, cblack, maximum, linearMax, camMul, preMul,
+  camXyz, threads, image {kind, width, height, colors, bits}), image.
