@@ -169,6 +169,7 @@ agent); `P9_SHOTS=<dir>` writes its screenshots there.
 | `packages/dsl/` | the agent DSL run in a QuickJS sandbox (`frame`, transactions, `cb.looks`, `wb`); `generated/instructions.md` is what the agent reads |
 | `packages/agent/` | agent integration (chat transports, the worker client, the bridge client) |
 | `bridge/` | Go server for external agents (MCP) |
+| `apps/desktop/` | the Mac app (CHB-050): Electron around the built studio, files on disk (`README.md` there) |
 | `e2e/` | Playwright specs for the studio; `scenes.ts` synthetic scenes |
 | `tools/` | doc generation, lint checks, goldens, fixtures, `wgsl-check`, scripts |
 | `docs/reference/` | generated reference docs (ops) |
@@ -487,6 +488,38 @@ Ticket `ttmp/2026/11/15/CHB-047--…/` (spec `design-doc/01-…`, diary `diary/0
   `output.export`, `output.cancel`, `output.addPrinterProfile`. A 24 MP camera file exports at its own size in ≈ 8.3 s
   on the M1 Max (4.6 s of it the decode), within a 512 MiB GPU budget.
 - **The cam16-ucs knee** runs on the GPU (`kernels/pointwise.wgsl`, `c16Knee`). Soft proofing is still open.
+
+## 9e. The Mac app (CHB-050)
+
+Ticket `ttmp/2026/12/01/CHB-050--…/` (design `design-doc/01-…`, diary `diary/01-diary.md`); `apps/desktop/README.md`.
+
+- **One build, two hosts.** The web app is unchanged. `apps/desktop` wraps the same `apps/studio/dist` in Electron
+  45 and serves it at `app://studio` (a secure context: WebGPU on Metal, OPFS, IndexedDB). The studio detects
+  `window.chromobenchNative` (`apps/studio/src/storage/native-api.ts`) and then uses `nativeFiles(api)` instead of
+  `browserFiles()` (`storage/files.ts`): the app's dialogs, paths on disk kept in the library (a frame opens again
+  after a restart without a permission click), drops by path, exports written to disk (`storage/native-sink.ts`).
+- **Why not WKWebView/Safari:** WebGPU in WebKit exists only on macOS 26 (Tahoe) and later; the owner's Mac runs
+  15.6. Electron carries Chromium's WebGPU (Dawn → Metal), the stack measured in Chrome.
+- **Security:** the page reaches only files and folders he chose (`apps/desktop/src/grants.ts`, kept in
+  `grants.json`); writes go to a hidden `.partial` renamed on close.
+- **Commands:** `pnpm desktop` (start), `pnpm test:desktop` (end-to-end, hidden window), `pnpm --filter
+  @chromobench/desktop app` (`apps/desktop/release/mac-arm64/Chromobench.app`, ad-hoc signed; another Mac needs
+  right-click ▸ Open until it is signed and notarized).
+- **Native LibRaw (CHB-051):** `node apps/desktop/native/build.ts` builds `chromobench-libraw` (LibRaw 0.22.1 with
+  OpenMP; needs Homebrew `llvm` and `libomp`, macOS 15+). The app runs it for camera RAW (a 24 MP NEF opens in
+  ~2.4 s instead of ~5.4 s); without it, or with `?nativeRaw=0`, the WebAssembly LibRaw. Photo-mode output differs
+  from the WebAssembly build in a few AHD pixels (powf rounding), scan mode is identical
+  (`packages/ingest/test/native-libraw.test.ts`).
+
+## 9f. Import and export performance (CHB-051)
+
+- The engine worker keeps LibRaw's output of recently opened camera RAWs (`apps/studio/src/host/raw-cache.ts`,
+  640 MB, `?rawCache=MB`): a full-size export starts from it (24 MP: TIFF 9.8 → 5.4 s, JPEG 7.6 → 3.4 s).
+- The decode paths are warmed at idle after boot (`?nowarm` skips): the first file opens ~0.7 s sooner.
+- Dust detection's kernels give the same results 3.3× faster (93 MB scan: 42.5 → 12.9 s); the Gaussian blur is
+  now most of it (a GPU version is the next step).
+- `BENCH=1 npx vitest run apps/studio/test/decode-bench.test.ts --pool=forks --silent=false` times the decode
+  stages on the private files.
 
 ## 10. Things that live outside the repository
 

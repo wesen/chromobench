@@ -17,12 +17,14 @@ import {
 import type { DarkroomMath } from '@chromobench/studio-kit';
 import { GpuEngine, loadDefaultPhysicsData } from '@chromobench/gpu';
 import {
-  classifyImage, dustGroup, filmLayout, openPrior, rankStocks, RAW_EXTENSIONS, rollBase, sigmaD, workerRawDecoder, type FrameBase, type RawDecoder,
+  classifyImage, dustGroup, filmLayout, openPrior, rankStocks, RAW_EXTENSIONS, rollBase, sigmaD, workerRawDecoder, type FrameBase, type RawDecoder, type RawImage,
 } from '@chromobench/ingest';
 import librawWasmUrl from '@colorhythm/libraw-wasm/libraw.wasm?url';
 import type { Journal } from '@chromobench/shell';
 import { gpuEvents, watchWorker, workerLog } from './capture.ts';
-import { decodeFile, decodePixels } from './decode.ts';
+import { decodeFile, decodePixels, warmUp } from './decode.ts';
+import { RAW_CACHE_DEFAULT_BYTES, RawCache } from './raw-cache.ts';
+import { nativeApi } from '../storage/native-api.ts';
 import { referenceEngine, type RefLike } from './engine-serve.ts';
 import type { IntegrateToGrey } from './first-print.ts';
 import { ANALYSIS_LONG, StudioEngine, type HostServices } from './studio-engine.ts';
@@ -57,6 +59,10 @@ export interface HostOptions {
   debug?: boolean;
   /** ?gpuBudget=MB: the GPU engine's budget, instead of the one sized from the adapter (CHB-041 budgetFor) */
   gpuBudgetBytes?: number;
+  /** ?rawCache=MB: the raw cache's budget (CHB-051; default RAW_CACHE_DEFAULT_BYTES, 0 = off) */
+  rawCacheBytes?: number;
+  /** ?nativeRaw=0: camera RAW through the WebAssembly LibRaw even in the Mac app (CHB-051) */
+  nativeRaw?: boolean;
 }
 
 /**
@@ -118,6 +124,8 @@ export interface HostEngine {
   extensions: string[];
   /** True when decoding (and the reference engine) run in the engine worker. */
   worker: boolean;
+  /** CHB-051: runs the camera RAW decode paths once on a small synthetic file (the first file then opens warm). */
+  warm(): Promise<void>;
 }
 
 const DEFAULT_LONG = 4000;
@@ -253,7 +261,14 @@ export async function createHostEngine(o: HostOptions): Promise<HostEngine> {
   if (client) {
     say('starting the engine worker…');
     try {
-      const init = await client.init({ engine: primary ? 'none' : 'reference', librawWasmUrl, packsBase: new URL('/packs/', location.href).href, sampled: true, mode: refMode, ...REF_CACHE });
+      // CHB-051: the Mac app's native LibRaw, when it has one (the worker asks through this client)
+      const decodeRaw = o.nativeRaw === false ? undefined : nativeApi()?.decodeRaw;
+      if (decodeRaw) client.nativeRaw = decodeRaw;
+      const init = await client.init({
+        engine: primary ? 'none' : 'reference', librawWasmUrl, packsBase: new URL('/packs/', location.href).href, sampled: true, mode: refMode, ...REF_CACHE,
+        ...(o.rawCacheBytes !== undefined ? { rawCacheBytes: o.rawCacheBytes } : {}), ...(decodeRaw ? { nativeRaw: true } : {}),
+      });
+      if (decodeRaw) journal.info('engine', 'camera RAW: native LibRaw (the Mac app)', { code: 'NATIVE_RAW' });
       if (!primary) primary = new WorkerEngine(client, init.caps!);
     } catch (e) {
       journal.warn('worker', 'the engine worker failed to start: running on the main thread', { code: 'E_WORKER', data: e });
@@ -270,12 +285,14 @@ export async function createHostEngine(o: HostOptions): Promise<HostEngine> {
   // the reference engine in the worker keeps the decoded pixels there ('register': none come back, the register
   // hook below makes the last decode the engine's); the GPU engine gets them back as a transferable ('return')
   const inEngine = primary instanceof WorkerEngine ? primary : null;
+  // decodes on this thread (no worker): their own raw cache (CHB-051)
+  const cache = new RawCache<RawImage>(o.rawCacheBytes ?? RAW_CACHE_DEFAULT_BYTES);
   const host: HostServices = {
     decode: (bytes, sha, name, mode) => {
       // with the first print's analysis image when the working size is not its size (CHB-034 fusz: every engine
       // meters the same ANALYSIS_LONG image, so the first print's Time does not depend on the engine)
       if (client) return client.decode(bytes, sha, name, mode, { long, dust: settings.dust, keep: inEngine ? 'register' : 'return', analysisLong: ANALYSIS_LONG });
-      return decodeFile(bytes, sha, name, mode, { long, dust: settings.dust, roll, raw: LAZY_LIBRAW, analysisLong: ANALYSIS_LONG });
+      return decodeFile(bytes, sha, name, mode, { long, dust: settings.dust, roll, raw: LAZY_LIBRAW, cache, analysisLong: ANALYSIS_LONG });
     },
     // CHB-047: the file at an export's size; kept in the worker for the reference engine there, else returned
     decodePixels: async (bytes, sha, source, name, mode, long) => {
@@ -283,7 +300,7 @@ export async function createHostEngine(o: HostOptions): Promise<HostEngine> {
         const px = await client.pixels(bytes, sha, source, name, mode, { long, keep: inEngine ? 'register' : 'return' });
         return px.data ? { info: px.info, data: px.data } : { info: px.info };
       }
-      return decodePixels(bytes, sha, source, name, mode, { long, raw: LAZY_LIBRAW });
+      return decodePixels(bytes, sha, source, name, mode, { long, raw: LAZY_LIBRAW, cache });
     },
     prior: (name) => openPrior({ name }),
     forget: (e, sha) => (e as { forgetSource?: (s: string) => void }).forgetSource?.(sha),
@@ -306,5 +323,14 @@ export async function createHostEngine(o: HostOptions): Promise<HostEngine> {
     integrate: (latd, alpha) => [...integrateToGrey(latd, { latd: [0, 0, 0], lights: Lights.zero() }, alpha).logH] as Vec3,
     extensions: ['tif', 'tiff', 'dng', 'png', 'jpg', 'jpeg', ...RAW_EXTENSIONS],
     worker: inWorker,
+    // CHB-051: the camera RAW decode paths run once, in the worker (or here), so the first file opens warm
+    warm: async () => {
+      try {
+        if (client) await client.warm();
+        else journal.info('engine', `LibRaw warmed up in ${Math.round(await warmUp(LAZY_LIBRAW))} ms`, { code: 'RAW_WARM' });
+      } catch (e) {
+        journal.warn('engine', 'warming up the decoder failed', { code: 'E_RAW_WARM', data: e });
+      }
+    },
   };
 }

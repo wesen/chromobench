@@ -1,0 +1,62 @@
+{
+  "name": "@chromobench/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The studio as a Mac app (CHB-050): Electron around the built studio, with files on disk.",
+  "main": "build/main.cjs",
+  "scripts": {
+    "build:studio": "pnpm --filter @chromobench/studio build",
+    "build:shell": "node scripts/build.ts",
+    "build": "pnpm build:studio && pnpm build:shell",
+    "start": "pnpm build:shell && electron .",
+    "dev": "pnpm build:shell && CHROMOBENCH_URL=http://localhost:4173/ electron .",
+    "app": "pnpm build && pnpm build:native && electron-builder --mac --dir",
+    "dmg": "pnpm build && pnpm build:native && electron-builder --mac dmg",
+    "build:native": "node native/build.ts"
+  },
+  "devDependencies": {
+    "electron": "45.3.3",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2"
+  },
+  "build": {
+    "appId": "net.chromobench.studio",
+    "productName": "Chromobench",
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "build/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../studio/dist",
+        "to": "studio"
+      },
+      {
+        "from": "native/bin/chromobench-libraw",
+        "to": "bin/chromobench-libraw"
+      }
+    ],
+    "asar": true,
+    "mac": {
+      "category": "public.app-category.photography",
+      "target": [
+        "dir"
+      ],
+      "identity": "-",
+      "extendInfo": {
+        "NSHumanReadableCopyright": "chromobench"
+      },
+      "hardenedRuntime": false
+    },
+    "electronLanguages": [
+      "en",
+      "de"
+    ]
+  },
+  "author": "chromobench"
+}

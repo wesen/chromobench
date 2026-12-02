@@ -4,13 +4,15 @@
 import type { Box, Diagnostic, Vec3 } from '@chromobench/contract';
 import type { CameraLinear } from '../decode/linear.ts';
 import { region, type RegionOptions } from './resample.ts';
+import { selectKth } from './select.ts';
 
 export const MAD_K = 1.4826;
 
-/** Median of a typed array (sorts a copy). */
+/** Median of a typed array: the element a sort of a copy puts at n >> 1 (CHB-051: found by selection). */
 export function median(a: Float64Array | Float32Array): number {
-  const s = Float64Array.from(a).sort();
-  return s[s.length >> 1]!;
+  // an empty input gave the sort's s[0], undefined; kept as it was
+  if (!a.length) return undefined as unknown as number;
+  return selectKth(Float64Array.from(a), a.length >> 1);
 }
 
 /** 1.4826 · median |x − median(x)|. */
@@ -62,8 +64,7 @@ export function sigmaD(rgb: Float32Array, w: number, h: number, Treb: Vec3, keep
       dev[nd++] = Math.abs(D[i]! - mu);
     }
     if (nd < 60) return null;
-    const d = dev.subarray(0, nd).sort();
-    out.push(Math.max(1e-4, MAD_K * d[nd >> 1]!));
+    out.push(Math.max(1e-4, MAD_K * selectKth(dev.subarray(0, nd), nd >> 1)));
   }
   return out as Vec3;
 }

@@ -14,8 +14,9 @@ import {
 } from '@chromobench/contract';
 import { RefEngine, type RefEngineOptions } from '@chromobench/core';
 import { loadDefaultPhysicsData } from '@chromobench/gpu';
-import { LibRawDecoder, setLibRawWasm, type FrameBase, type RawDecoder } from '@chromobench/ingest';
-import { decodeFile, decodePixels } from './decode.ts';
+import { FallbackRawDecoder, LibRawDecoder, NativeLibRawDecoder, setLibRawWasm, type FrameBase, type NativeRawMode, type RawDecoder, type RawImage } from '@chromobench/ingest';
+import { decodeFile, decodePixels, warmUp } from './decode.ts';
+import { RawCache } from './raw-cache.ts';
 import type { FromWorker, InitReply, ToWorker, WireDecoded, WirePixels, WireResult, WorkerLog } from './worker-protocol.ts';
 
 /** A worker's global scope, or a MessagePort. */
@@ -39,7 +40,7 @@ function macrotasks(): () => Promise<void> {
   });
 }
 
-type Job = Exclude<ToWorker, { kind: 'adopt' | 'cancel' | 'dispose' | 'register' | 'forget' }>;
+type Job = Exclude<ToWorker, { kind: 'adopt' | 'cancel' | 'dispose' | 'register' | 'forget' | 'rawReply' }>;
 
 /** What the studio's hosts use of a reference engine (RefEngine, or TabulatedPreviews over two of them). */
 export type RefLike = Engine & Pick<RefEngine, 'openDecoded' | 'forgetSource'>;
@@ -103,8 +104,20 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
   let engine: RefLike | null = null;
   let raw: RawDecoder | null = o.raw ?? null;
   const roll = new Map<string, FrameBase>();
+  /** LibRaw's output of recently opened files (CHB-051): the export's decode starts from the open's. */
+  const cache = new RawCache<RawImage>();
   /** The last 'register' decode per source, waiting for its 'register' message. */
   const decoded = new Map<string, { info: SourceInfo; data: Float32Array; analysis?: { info: SourceInfo; data?: Float32Array } }>();
+  /** CHB-051: native LibRaw requests waiting for the page's reply */
+  const rawWaiting = new Map<number, { ok: (b: Uint8Array) => void; no: (e: Error) => void }>();
+  let rawNext = 1;
+  const nativeRun = (bytes: Uint8Array, mode: NativeRawMode): Promise<Uint8Array> => new Promise((ok, no) => {
+    const rid = rawNext++;
+    rawWaiting.set(rid, { ok, no });
+    // a copy goes to the page (the decode keeps its bytes: DNG tags, the fallback)
+    const buf = bytes.slice().buffer as ArrayBuffer;
+    scope.postMessage({ id: 0, raw: { rid, bytes: buf, mode } } satisfies FromWorker, [buf]);
+  });
   const macrotask = macrotasks();
   const queue: Job[] = [];
   const running = new Map<number, AbortController>();
@@ -136,7 +149,16 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
         if (!raw) {
           setLibRawWasm(job.librawWasmUrl);
           raw = new LibRawDecoder();
+          if (job.nativeRaw) {
+            let told = false;
+            raw = new FallbackRawDecoder(new NativeLibRawDecoder(nativeRun), raw, (e) => {
+              if (told) return;
+              told = true;
+              log('warn', `native LibRaw failed, using the WebAssembly one: ${(e as Error)?.message ?? String(e)}`, { code: 'E_NATIVE_RAW', data: e });
+            });
+          }
         }
+        if (job.rawCacheBytes !== undefined) cache.budget = job.rawCacheBytes;
         if (job.engine === 'reference') {
           const data = await loadDefaultPhysicsData(job.packsBase);
           engine = referenceEngine({
@@ -149,7 +171,7 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
       case 'decode': {
         const t0 = performance.now();
         if (!raw) throw new Error('the engine worker is not initialised');
-        const d = await decodeFile(new Uint8Array(job.bytes), job.sha256, job.name, job.mode, { long: job.long, dust: job.dust, roll, raw, ...(job.analysisLong ? { analysisLong: job.analysisLong } : {}) });
+        const d = await decodeFile(new Uint8Array(job.bytes), job.sha256, job.name, job.mode, { long: job.long, dust: job.dust, roll, raw, cache, ...(job.analysisLong ? { analysisLong: job.analysisLong } : {}) });
         if (job.keep === 'register') {
           need();
           decoded.set(job.sha256, d);
@@ -162,7 +184,9 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
       case 'pixels': {
         const t0 = performance.now();
         if (!raw) throw new Error('the engine worker is not initialised');
-        const px = await decodePixels(new Uint8Array(job.bytes), job.sha256, job.source, job.name, job.mode, { long: job.long, raw });
+        const hits = cache.hits;
+        const px = await decodePixels(new Uint8Array(job.bytes), job.sha256, job.source, job.name, job.mode, { long: job.long, raw, cache });
+        if (cache.hits > hits) log('info', `export image of ${job.sha256.slice(0, 12)}… from the open's decode`, { code: 'RAW_CACHE_HIT', data: { bytes: cache.bytes, entries: cache.size } });
         if (job.keep === 'register') {
           need();
           decoded.set(job.source, px);
@@ -199,6 +223,12 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
       case 'prepare':
         await need().prepare(job.keys);
         return { value: null };
+      case 'warm': {
+        if (!raw) throw new Error('the engine worker is not initialised');
+        const ms = await warmUp(raw);
+        log('info', `LibRaw warmed up in ${Math.round(ms)} ms`, { code: 'RAW_WARM', data: { ms: Math.round(ms) } });
+        return { value: ms };
+      }
     }
   }
 
@@ -242,7 +272,14 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
       }
       case 'forget':
         engine?.forgetSource(m.sha256);
+        cache.forget(m.sha256);
         return;
+      case 'rawReply': {
+        const w = rawWaiting.get(m.rid);
+        rawWaiting.delete(m.rid);
+        if (w) m.ok ? w.ok(new Uint8Array(m.reply)) : w.no(new Error(m.error));
+        return;
+      }
       case 'cancel': {
         const i = queue.findIndex((j) => j.id === m.id);
         if (i >= 0) {

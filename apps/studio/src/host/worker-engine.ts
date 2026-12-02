@@ -18,7 +18,7 @@ export interface WorkerLike {
   terminate?(): void;
 }
 
-type Job = Exclude<ToWorker, { kind: 'adopt' | 'cancel' | 'dispose' | 'register' | 'forget' }>;
+type Job = Exclude<ToWorker, { kind: 'adopt' | 'cancel' | 'dispose' | 'register' | 'forget' | 'rawReply' }>;
 type NoId<T> = T extends unknown ? Omit<T, 'id'> : never;
 
 export class WorkerClient {
@@ -29,12 +29,15 @@ export class WorkerClient {
   readonly stats = { jobs: 0, replies: 0, cancels: 0 };
   /** the worker's events and its crash, for the page's diagnostics journal (CHB-038) */
   onLog: ((l: WorkerLog) => void) | null = null;
+  /** CHB-051: runs the Mac app's native LibRaw for the worker (set when the app provides it) */
+  nativeRaw: ((bytes: Uint8Array, mode: 'photo' | 'scan' | 'info') => Promise<Uint8Array>) | null = null;
 
   constructor(worker: WorkerLike) {
     this.worker = worker;
     worker.addEventListener('message', (e: MessageEvent) => {
       const m = e.data as FromWorker;
       if ('log' in m) return void this.onLog?.(m.log);
+      if ('raw' in m) return void this.answerRaw(m.raw);
       const p = this.pending.get(m.id);
       if (!p) return;
       this.pending.delete(m.id);
@@ -67,6 +70,19 @@ export class WorkerClient {
     });
   }
 
+  /** A `raw` request of the worker: the native LibRaw's reply goes back as a transferable, or the error. */
+  private answerRaw(r: { rid: number; bytes: ArrayBuffer; mode: 'photo' | 'scan' | 'info' }): void {
+    const run = this.nativeRaw;
+    if (!run) return void this.worker.postMessage({ kind: 'rawReply', rid: r.rid, ok: false, error: 'no native LibRaw here' } satisfies ToWorker);
+    run(new Uint8Array(r.bytes), r.mode).then(
+      (reply) => {
+        const buf = reply.byteOffset === 0 && reply.byteLength === reply.buffer.byteLength ? (reply.buffer as ArrayBuffer) : (reply.slice().buffer as ArrayBuffer);
+        this.worker.postMessage({ kind: 'rawReply', rid: r.rid, ok: true, reply: buf } satisfies ToWorker, [buf]);
+      },
+      (e: unknown) => this.worker.postMessage({ kind: 'rawReply', rid: r.rid, ok: false, error: `${(e as { code?: string })?.code ?? 'E_NATIVE'}: ${(e as Error)?.message ?? String(e)}` } satisfies ToWorker),
+    );
+  }
+
   post(m: Extract<ToWorker, { kind: 'adopt' | 'dispose' | 'register' | 'forget' }>): void {
     this.worker.postMessage(m);
   }
@@ -86,6 +102,11 @@ export class WorkerClient {
   }
 
   /** A file's pixels at an export's size under the source id `source` (CHB-047); 'register' keeps them in the worker. */
+  /** Runs the camera RAW decode paths once on a small synthetic file (CHB-051); resolves with the time it took. */
+  warm(): Promise<number> {
+    return this.call<number>({ kind: 'warm' });
+  }
+
   pixels(bytes: Uint8Array, sha256: string, source: string, name: string, mode: DecodeMode, o: { long: number; keep: 'register' | 'return' }): Promise<WirePixels> {
     const buf = bytes.slice().buffer as ArrayBuffer;
     return this.call<WirePixels>({ kind: 'pixels', bytes: buf, sha256, source, name, mode, ...o }, { transfer: [buf] });

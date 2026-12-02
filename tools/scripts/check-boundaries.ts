@@ -20,6 +20,8 @@ const RULES: { dir: string; forbid: RegExp; why: string; skip?: RegExp; except?:
     dir: 'apps/studio/src', forbid: /^@chromobench\/(core|gpu|ingest)(\/|$)/, why: 'the UI never calls physics code directly',
     except: ['apps/studio/src/host/engines.ts', 'apps/studio/src/host/decode.ts', 'apps/studio/src/host/engine-serve.ts'],
   },
+  // CHB-050: the Mac app's shell knows Electron, Node and the studio's native API contract (types), nothing else of the studio
+  { dir: 'apps/desktop/src', forbid: /^(?!electron$|node:|\.\/|\.\.\/\.\.\/studio\/src\/storage\/native-api\.ts$)/, why: 'the app shell imports only Electron, Node, its own files and the studio\'s native API contract' },
   { dir: 'packages/dsl/src', forbid: /^@chromobench\/(core|gpu|ingest)(\/|$)/, why: 'the DSL never calls physics code directly' },
   // CHB-008: the agent reaches physics only through the injected Engine, and the UI kits never import it
   { dir: 'packages/agent/src', forbid: /^@chromobench\/(core|gpu|ingest|studio-kit|shell)(\/|$)/, why: 'the agent reaches the engine by injection and knows no UI' },

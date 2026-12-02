@@ -5,14 +5,15 @@
 // first document (a Dust group), so the pixels stay as scanned.
 // A host file (tools/scripts/check-boundaries.ts names it): it imports core and ingest. Runs in the engine
 // worker (host/engine-worker.ts) and, with ?worker=0, on the main thread (host/engines.ts).
-import type { Box, Orientation, SourceInfo, Vec3 } from '@chromobench/contract';
+import type { Box, DecodeOptions as CoreDecodeOptions, Orientation, SourceInfo, Vec3 } from '@chromobench/contract';
 import { rebateBox } from '@chromobench/core';
 import {
-  conditionScan, decodeAsync, dustSpots, guessOpenMode, linearise, region, rollBase, sourceInfo, stripFrames,
+  conditionScan, decodeAsync, dustSpots, guessOpenMode, linearise, region, rollBase, sourceInfo, stripFrames, writeTiff,
   type FilmLayout, type FrameBase, type RawDecoder, type RawImage,
 } from '@chromobench/ingest';
 import { analysisSha, orientPixels, type Decoded as DecodedMeta, type OpenGuess } from './studio-engine.ts';
 import type { DecodeMode } from './worker-protocol.ts';
+import type { RawCache } from './raw-cache.ts';
 
 export type { DecodeMode };
 /** A decoded file with its working image. */
@@ -29,6 +30,53 @@ export interface DecodeOptions {
   raw: RawDecoder;
   /** The first print's analysis image's long side (ANALYSIS_LONG; CHB-034 fusz); absent: no analysis image. */
   analysisLong?: number;
+  /** LibRaw's output of recently opened files (CHB-051): an export's decode starts from the open's. */
+  cache?: RawCache<RawImage>;
+}
+
+/**
+ * A small synthetic camera DNG (CHB-051, the e2e scene's recipe: RGGB, 16 bit, black 512, white 15000, a colour
+ * matrix): smooth gradients, so the demosaic works as on a photograph. For warmUp.
+ */
+export function warmUpDng(W = 640, H = 428): Uint8Array {
+  const w = 2 * W, h = 2 * H;
+  const raw = new Uint16Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const u = (x >> 1) / W, v = (y >> 1) / H;
+    const c = (y & 1) * 2 + (x & 1);
+    const val = c === 0 ? 0.2 + 0.6 * u : c === 3 ? 0.2 + 0.6 * v : 0.3 + 0.4 * Math.sin(6 * u + 4 * v) ** 2;
+    raw[y * w + x] = 512 + Math.round(val * 14000);
+  }
+  return writeTiff({
+    images: [{ width: w, height: h, planes: [raw], bits: 16, photometric: 32803, newSubfileType: 0, rowsPerStrip: 256, tags: [
+      { tag: 33421, type: 3, values: [2, 2] }, { tag: 33422, type: 1, values: [0, 1, 1, 2] }, { tag: 50710, type: 1, values: [0, 1, 2] },
+      { tag: 50714, type: 3, values: [512] }, { tag: 50717, type: 3, values: [15000] }] }],
+    ifd0Tags: [{ tag: 50706, type: 1, values: [1, 4, 0, 0] }, { tag: 271, type: 2, values: 'Synth' }, { tag: 272, type: 2, values: 'Camera' }, { tag: 50708, type: 2, values: 'Synth Camera' },
+      { tag: 50721, type: 10, values: [0.8, -0.2, -0.05, -0.4, 1.2, 0.2, -0.05, 0.15, 0.6] }, { tag: 50778, type: 3, values: [21] }],
+  });
+}
+
+/**
+ * Runs the camera RAW decode paths once (CHB-051): LibRaw's module, its demosaic (photo) and its CFA read (scan), and
+ * the JS kernels after them, on a small synthetic DNG, so the first file he opens does not pay for their first use.
+ * Nothing is kept: no cache, a roll of its own.
+ */
+export async function warmUp(raw: RawDecoder): Promise<number> {
+  const t0 = performance.now();
+  const bytes = warmUpDng();
+  const sha = '0'.repeat(64);
+  await decodePhoto(bytes, sha, 'warm-up.dng', { long: 4000, raw, analysisLong: 640 });
+  await decodeScan(bytes, sha, 'warm-up.dng', { long: 4000, dust: false, roll: new Map(), raw, analysisLong: 640 });
+  return performance.now() - t0;
+}
+
+/** decodeAsync through the raw cache (CHB-051): a camera RAW decoded with these options before is not decoded again. */
+async function decodeCached(bytes: Uint8Array, sha256: string, name: string, options: Partial<CoreDecodeOptions>, raw: RawDecoder, cache: RawCache<RawImage> | undefined): Promise<RawImage> {
+  const kept = cache?.get(sha256, options);
+  if (kept) return kept;
+  const img = await decodeAsync(bytes, { fileName: name, options, raw });
+  cache?.put(sha256, options, img);
+  return img;
 }
 
 const fmt3 = (v: ArrayLike<number>): string => Array.from(v, (x) => x.toFixed(2)).join(' ');
@@ -57,14 +105,14 @@ const EXIF_TURN: Partial<Record<number, Orientation>> = { 3: 'rot180', 6: 'cw90'
  * demosaiced), linear, area-averaged, turned upright when the binned read is in sensor orientation. The working image
  * and an export's image (CHB-047, decodePixels) are both made here, so they are the same picture at two sizes.
  */
-async function photoPixels(bytes: Uint8Array, sha256: string, name: string, long: number, rawDecoder: RawDecoder) {
+async function photoPixels(bytes: Uint8Array, sha256: string, name: string, long: number, rawDecoder: RawDecoder, cache?: RawCache<RawImage>) {
   const binned = long > 0 && long <= BINNED_PHOTO_MAX_LONG;
-  let raw = await decodeAsync(bytes, { fileName: name, options: binned ? { mode: 'scan', bin: 'cfa-half' } : { mode: 'photo' }, raw: rawDecoder });
+  let raw = await decodeCached(bytes, sha256, name, binned ? { mode: 'scan', bin: 'cfa-half' } : { mode: 'photo' }, rawDecoder, cache);
   // binning applies to camera RAW only; a camera whose binned image is smaller than the working size: the demosaic
   const k = raw.meta.format === 'raw' && binned ? (raw.meta.cfa === 'xtrans' ? 3 : 2) : 1;
   let fullW = raw.width * k, fullH = raw.height * k;
   if (k > 1 && Math.max(raw.width, raw.height) < long) {
-    raw = await decodeAsync(bytes, { fileName: name, options: { mode: 'photo' }, raw: rawDecoder });
+    raw = await decodeCached(bytes, sha256, name, { mode: 'photo' }, rawDecoder, cache);
     fullW = raw.width;
     fullH = raw.height;
   }
@@ -87,8 +135,8 @@ async function photoPixels(bytes: Uint8Array, sha256: string, name: string, long
 }
 
 /** A photo (CHB-012): decode (camera RAW in photo mode) → linear → area-averaged working image; no conditioning. */
-export async function decodePhoto(bytes: Uint8Array, sha256: string, name: string, o: Pick<DecodeOptions, 'long' | 'raw' | 'analysisLong'>): Promise<Decoded> {
-  const { raw, lin, data, w, h, W, H, fullW, fullH, read, turn, s } = await photoPixels(bytes, sha256, name, o.long, o.raw);
+export async function decodePhoto(bytes: Uint8Array, sha256: string, name: string, o: Pick<DecodeOptions, 'long' | 'raw' | 'analysisLong' | 'cache'>): Promise<Decoded> {
+  const { raw, lin, data, w, h, W, H, fullW, fullH, read, turn, s } = await photoPixels(bytes, sha256, name, o.long, o.raw, o.cache);
   const cam = raw.meta.camera;
   const notes = [raw.meta.format === 'raw'
     ? `photo: camera RAW${cam ? ` (${cam.make} ${cam.model})` : ''} via LibRaw, photo mode, ${fullW}×${fullH}${read}${cam?.camToXyz ? `, camera matrix from ${cam.from ?? 'LibRaw'}` : ', no camera matrix (taken as linear sRGB)'}`
@@ -156,7 +204,7 @@ export function gapBase(rgb: Float32Array, w: number, boxes: readonly Box[], axi
 /** Decode → linear → area-averaged working image → conditioning. */
 export async function decodeScan(bytes: Uint8Array, sha256: string, name: string, o: DecodeOptions): Promise<Decoded> {
   // Camera RAW (and CFA DNG) go to LibRaw in scan mode: linear camera RGB, no white balance, CFA-binned.
-  const raw = await decodeAsync(bytes, { fileName: name, options: { mode: 'scan', bin: 'cfa' }, raw: o.raw });
+  const raw = await decodeCached(bytes, sha256, name, { mode: 'scan', bin: 'cfa' }, o.raw, o.cache);
   const lin = linearise(raw, { sha256, ir: false });
   const d = scanWorking(raw, lin, sha256, name, o);
   if (!o.analysisLong || o.long === o.analysisLong) return d;
@@ -274,12 +322,12 @@ export function decodeFile(bytes: Uint8Array, sha256: string, name: string, mode
  * dust: the document carries those, mapped onto this image (scaleDocument). A scan's pixels stay as scanned, so this
  * is the working image at another size.
  */
-export async function decodePixels(bytes: Uint8Array, sha256: string, id: string, name: string, mode: DecodeMode, o: { long: number; raw: RawDecoder }): Promise<{ info: SourceInfo; data: Float32Array }> {
+export async function decodePixels(bytes: Uint8Array, sha256: string, id: string, name: string, mode: DecodeMode, o: { long: number; raw: RawDecoder; cache?: RawCache<RawImage> }): Promise<{ info: SourceInfo; data: Float32Array }> {
   if (mode === 'photo') {
-    const p = await photoPixels(bytes, sha256, name, o.long, o.raw);
+    const p = await photoPixels(bytes, sha256, name, o.long, o.raw, o.cache);
     return { info: { ...sourceInfo(sha256, p.raw, p.lin), sha256: id, width: p.w, height: p.h, channels: 3, notes: [] }, data: p.data };
   }
-  const raw = await decodeAsync(bytes, { fileName: name, options: { mode: 'scan', bin: 'cfa' }, raw: o.raw });
+  const raw = await decodeCached(bytes, sha256, name, { mode: 'scan', bin: 'cfa' }, o.raw, o.cache);
   const lin = linearise(raw, { sha256, ir: false });
   const W = lin.width, H = lin.height;
   const s = o.long > 0 ? Math.min(1, o.long / Math.max(W, H)) : 1;
