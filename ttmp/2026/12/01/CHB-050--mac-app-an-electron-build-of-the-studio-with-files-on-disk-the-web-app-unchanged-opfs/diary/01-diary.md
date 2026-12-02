@@ -134,3 +134,95 @@ behind the interface.
 
 - Native file reference in the KV: `handles/file:<sha256>` → `{ native: '/abs/path' }`; last folder:
   `handles/last-folder` → `{ nativeFolder: '/abs/path', name }`.
+
+## Step 2: the Electron shell — grants, file operations, app://, main and preload; first launch on Metal
+
+With the studio side in place, `apps/desktop` got its four modules and a build. The pure Node parts (grants, file
+operations, the protocol's path mapping) are separate from `main.ts` so vitest tests them without Electron. The first
+hidden launch through Playwright's `_electron` showed the whole stack working at `app://studio/`: a secure context,
+the GPU engine on `apple metal-3` ("Fast (graphics card)"), OPFS and IndexedDB, and `/etc/hosts` refused.
+
+### Prompt Context
+
+(continuing the request of Step 1)
+
+### What I did
+
+- `src/grants.ts`: `Grants` (real paths via `realish()`, which resolves the nearest existing parent for files not
+  yet written; file vs folder containment with a separator check so `roll2/` is not inside `roll`; write grants;
+  `grants.json` written atomically with mode 0600; 20 000 file grants at most, oldest out; `check()` throws
+  `E_NATIVE_DENIED`).
+- `src/fsops.ts`: `listFolder` (depth, extension filter in any case, hidden entries skipped, linked files followed,
+  linked folders not), `entryOf`, `Writes` (begin → hidden `.name.chromobench-partial`, positional writes with a loop
+  on short writes, `finish` truncates + fsyncs + renames, `abort` deletes, `abortAll(owner)` for a closed window).
+- `src/serve.ts`: `fileFor` (URL → file under the root; `/` → index.html; decoded path checked against the root after
+  normalising), `serve` (stream, MIME incl. `application/wasm`, 404/403, HEAD).
+- `src/main.ts`: privileged `app://` scheme, `protocol.handle`, the window (contextIsolation, sandbox, preload),
+  navigation lock (other origins → default browser), permission handlers (clipboard, fullscreen only), downloads to
+  `~/Downloads` with unique names, menus, single-instance lock, IPC handlers with a sender check and argument checks;
+  listings are filtered through the grants (a symlink out of a folder is not shown).
+- `src/preload.ts`: the API on `window.chromobenchNative`, `adopt(file)` via `webUtils.getPathForFile`.
+- `scripts/build.ts`: esbuild → `build/main.cjs`, `build/preload.cjs`; `.gitignore` for `build/`, `release/`.
+- Studio: the bridge probe (`fetch('/api/health')`) is skipped in the app; `nativeApi()` wraps the API so rejected
+  calls get their `code` back (`withCode`).
+- `tools/scripts/check-boundaries.ts`: `apps/desktop/src` may import only `electron`, `node:*`, its own files and
+  `../../studio/src/storage/native-api.ts`. `tsconfig.json` includes `apps/*/scripts/**/*.ts`.
+- Tests: `apps/desktop/test/{grants,fsops,serve}.test.ts` (14), `apps/studio/test/files.test.ts` (8).
+
+### Why
+
+- Grants: the page renders untrusted text; the main process must not read whatever path the page names.
+- `.partial` + rename: an export that is cancelled must not destroy an existing file with the same name (the browser's
+  `createWritable` has the same property: it writes a swap file).
+
+### What worked
+
+- Probe of the running app (hidden): `{"url":"app://studio/","secure":true,"native":{"version":1,"platform":"darwin",
+  "appVersion":"0.1.0","keys":16},"hook":true,"gpu":["apple","metal-3"],"opfs":"ok","idb":"ok",
+  "pill":"Fast (graphics card)"}`.
+- `pnpm lint` (boundaries 544 file checks), `pnpm typecheck`, vitest 22/22 in the new files.
+
+### What didn't work
+
+- The error code did not reach the page: `denied: "undefined the app has no read access…"`. Electron's context bridge
+  copies only an Error's message into the main world, so `Object.assign(err, { code })` in the preload is lost. Fix:
+  the preload rejects with `'E_CODE: message'`, `nativeApi()` turns that back into `code` + message.
+- A 404 in the first probe: `app://studio/api/health` (the Go bridge probe). Skipped in the app. A second 404 later
+  was my own probe's `import('/src/storage/native-api.ts')`, not the app.
+- serve.test: I expected `app://studio/%2e%2e/x` to be refused; the WHATWG parser resolves `%2e%2e` as `..` inside the
+  URL, so the path stays in the root (a 404). Only an encoded slash (`..%2f..%2f`) gets past the parser, and the
+  root check refuses it (403). The test now states both.
+- tsc: `external: ['electron']` in an `as const` object is readonly; typed the options as `BuildOptions`.
+
+### What I learned
+
+- In Node, `new URL('app://studio/').origin` is `'null'` (non-special scheme): sender checks compare protocol and host.
+- Electron 45's `ipcRenderer.invoke` rejects with "Error invoking remote method 'ch': Error: <message>".
+
+### What was tricky to build
+
+- `realish()` for paths that do not exist yet: the write target of a save dialog. It walks up to the nearest existing
+  parent, takes its real path and joins the rest, so `/Users/x/Pictures/new.tif` inside a granted (symlinked) folder
+  compares correctly.
+
+### What warrants a second pair of eyes
+
+- `fs:adopt` grants any path the preload sends. The page cannot reach `ipcRenderer`, and the preload only sends what
+  `webUtils.getPathForFile` returns for a real `File`; if the preload ever exposed a raw channel, this would be a hole.
+- `fs:read` returns the whole file over IPC (copied twice: IPC and the context bridge). Fine for 60 MB RAWs; a
+  streaming protocol would be the next step for very large scans.
+
+### What should be done in the future
+
+- An end-to-end test (Step 3), packaging, docs.
+
+### Code review instructions
+
+- `apps/desktop/src/grants.ts` and its test first, then `main.ts` (`registerApi`, `lockDown`), `preload.ts`.
+- `npx vitest run apps/desktop`; `cd apps/desktop && node scripts/build.ts && npx electron .` (or `pnpm start`).
+
+### Technical details
+
+- IPC channels: `app:info` (sync), `fs:pickFiles`, `fs:pickFolder`, `fs:pickSaveFile`, `fs:listFolder`, `fs:stat`,
+  `fs:read`, `fs:granted`, `fs:adopt`, `fs:openWrite`, `fs:write`, `fs:close`, `fs:abort`, `fs:reveal`.
+- Data: `<userData>/grants.json` (`~/Library/Application Support/Chromobench/` when packaged).

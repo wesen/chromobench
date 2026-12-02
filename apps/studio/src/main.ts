@@ -1009,6 +1009,8 @@ async function startBridge(chat: LazyChat, onStatus: (s: string) => void): Promi
   const want = q.get('bridge');
   const sameOrigin = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/page`;
   if (want !== null) return chat.connectBridge(want || sameOrigin, onStatus);
+  // the Mac app serves the studio itself: no bridge behind its origin (CHB-050; ?bridge= still connects to one)
+  if (nativeApi()) return null;
   try {
     const r = await fetch('/api/health', { cache: 'no-store' });
     if (r.headers.get('X-Chromobench-Bridge')) return chat.connectBridge(sameOrigin, onStatus);

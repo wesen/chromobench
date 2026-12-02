@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { browserFiles, nativeFiles } from '../src/storage/files.ts';
 import { isNativeFile, isNativeFolder, type PickedFile } from '../src/storage/fsa.ts';
-import { NATIVE_API_VERSION, type NativeApi, type NativeEntry } from '../src/storage/native-api.ts';
+import { NATIVE_API_VERSION, nativeApi, withCode, type NativeApi, type NativeEntry } from '../src/storage/native-api.ts';
 import { joinPath, NativeSink } from '../src/storage/native-sink.ts';
 
 const entry = (path: string, relPath = path.split('/').pop()!): NativeEntry => ({ path, name: path.split('/').pop()!, relPath, size: 3, mtime: 1_700_000_000_000 });
@@ -125,5 +125,27 @@ describe('NativeSink (CHB-050)', () => {
     await s.abort();
     expect([...written.values()][0]!.aborted).toBe(true);
     expect(joinPath('/out/', 'f.tif')).toBe('/out/f.tif');
+  });
+});
+
+describe('nativeApi (CHB-050)', () => {
+  it('is null in the browser, and gives the app\'s errors their codes back', async () => {
+    expect(nativeApi()).toBeNull();
+    const g = globalThis as { chromobenchNative?: unknown };
+    const { api } = fakeApi({});
+    g.chromobenchNative = { ...api, read: async () => { throw new Error('E_NATIVE_DENIED: no read access to /etc/hosts'); } };
+    try {
+      const n = nativeApi()!;
+      expect(n.platform).toBe('darwin');
+      expect(nativeApi()).toBe(n);
+      const e = (await n.read('/etc/hosts').then(() => null, (x: unknown) => x)) as Error & { code?: string };
+      expect([e.code, e.message]).toEqual(['E_NATIVE_DENIED', 'no read access to /etc/hosts']);
+      g.chromobenchNative = { ...api, version: 99 };
+      expect(nativeApi()).toBeNull();
+    } finally {
+      delete g.chromobenchNative;
+    }
+    const plain = new Error('plain');
+    expect(withCode(plain)).toBe(plain);
   });
 });

@@ -71,10 +71,31 @@ export interface NativeApi {
   reveal(path: string): Promise<void>;
 }
 
+/**
+ * An Error from the app arrives as 'E_CODE: message' (Electron's context bridge copies only the message): the same
+ * Error with `code` set and the message without it. Other errors are returned as they are.
+ */
+export function withCode(e: unknown): unknown {
+  const m = /^(E_[A-Z_]+): ([\s\S]*)$/.exec(String((e as Error)?.message ?? ''));
+  if (!m) return e;
+  const out = new Error(m[2]);
+  return Object.assign(out, { code: m[1] });
+}
+
+let wrapped: { from: NativeApi; api: NativeApi } | null = null;
+
 /** The native API when the studio runs in the app, else null (the browser). ?web forces the browser's way. */
 export function nativeApi(): NativeApi | null {
   const n = (globalThis as { chromobenchNative?: NativeApi }).chromobenchNative;
   if (!n || n.version !== NATIVE_API_VERSION) return null;
   if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('web')) return null;
-  return n;
+  if (wrapped?.from !== n) {
+    // every call's rejection with its code back (E_NATIVE_DENIED, E_NATIVE_ARG, …)
+    const api = { ...n } as Record<string, unknown>;
+    for (const [k, v] of Object.entries(n)) {
+      if (typeof v === 'function') api[k] = (...a: unknown[]) => Promise.resolve((v as (...x: unknown[]) => unknown)(...a)).catch((e: unknown) => Promise.reject(withCode(e)));
+    }
+    wrapped = { from: n, api: api as unknown as NativeApi };
+  }
+  return wrapped.api;
 }

@@ -2,6 +2,7 @@
   "name": "@chromobench/desktop",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "The studio as a Mac app (CHB-050): Electron around the built studio, with files on disk.",
   "main": "build/main.cjs",
   "scripts": {
@@ -21,15 +22,30 @@
   "build": {
     "appId": "net.chromobench.studio",
     "productName": "Chromobench",
-    "directories": { "output": "release", "buildResources": "resources" },
-    "files": ["build/**", "package.json"],
-    "extraResources": [{ "from": "../studio/dist", "to": "studio" }],
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "build/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../studio/dist",
+        "to": "studio"
+      }
+    ],
     "asar": true,
     "mac": {
       "category": "public.app-category.photography",
-      "target": ["dir"],
+      "target": [
+        "dir"
+      ],
       "identity": null,
-      "extendInfo": { "NSHumanReadableCopyright": "chromobench" }
+      "extendInfo": {
+        "NSHumanReadableCopyright": "chromobench"
+      }
     }
   }
 }
