@@ -149,6 +149,8 @@ interface Host {
   guess(sha: string): OpenGuess | null;
   /** D8 (CHB-046): a document's first print anew (the first print's aim with the Neutralise amount now) */
   reprint?(d: Document, g: Graph): Promise<Document>;
+  /** CHB-051: runs the camera RAW decode paths once (idle after boot; ?nowarm skips it). */
+  warm?(): Promise<void>;
 }
 
 /** The photographer's Neutralise amount (prefs.neutralise) for the first prints the host makes; set once a layout is mounted. */
@@ -206,6 +208,7 @@ async function startEngine(): Promise<Host> {
     darkroomMath: h.darkroomMath,
     opener: (src, as) => se.openAs(src, as, askOpen),
     guess: (sha) => se.notes.get(sha)?.guess ?? null,
+    warm: h.warm,
   };
 }
 
@@ -988,6 +991,11 @@ async function main(): Promise<void> {
   journal.info('ui', `layout: ${def.label}`, { code: 'LAYOUT', data: { id: def.id } });
   document.body.dataset['ready'] = '1';
   document.body.dataset['layout'] = def.id;
+  // CHB-051: warm the decoder when the studio is idle, unless a file is already being opened
+  if (host.warm && !q.has('nowarm')) {
+    const idle = (globalThis as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => void }).requestIdleCallback ?? ((f: () => void) => setTimeout(f, 500));
+    idle(() => void host.warm!(), { timeout: 3000 });
+  }
 }
 
 /** A rendered thumbnail as a small JPEG data URL, drawn as the shell's thumb draws it (F5: kept in the catalog). */

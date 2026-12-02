@@ -89,6 +89,8 @@ export type ToWorker =
   | EvaluateJob
   | MeasureJob
   | { kind: 'prepare'; id: number; keys: TableKey[] }
+  /** CHB-051: LibRaw and the decode paths run once on a small synthetic camera RAW, so the first file opens warm. */
+  | { kind: 'warm'; id: number }
   /** Registers the last 'register' decode of a source with the worker's engine (no reply; ordered before later jobs). */
   | { kind: 'register'; sha256: string }
   /** Drops a source and everything computed from it (RefEngine.forgetSource; no reply). */

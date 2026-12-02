@@ -86,6 +86,11 @@ export class WorkerClient {
   }
 
   /** A file's pixels at an export's size under the source id `source` (CHB-047); 'register' keeps them in the worker. */
+  /** Runs the camera RAW decode paths once on a small synthetic file (CHB-051); resolves with the time it took. */
+  warm(): Promise<number> {
+    return this.call<number>({ kind: 'warm' });
+  }
+
   pixels(bytes: Uint8Array, sha256: string, source: string, name: string, mode: DecodeMode, o: { long: number; keep: 'register' | 'return' }): Promise<WirePixels> {
     const buf = bytes.slice().buffer as ArrayBuffer;
     return this.call<WirePixels>({ kind: 'pixels', bytes: buf, sha256, source, name, mode, ...o }, { transfer: [buf] });

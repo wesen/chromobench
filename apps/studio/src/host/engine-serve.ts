@@ -15,7 +15,7 @@ import {
 import { RefEngine, type RefEngineOptions } from '@chromobench/core';
 import { loadDefaultPhysicsData } from '@chromobench/gpu';
 import { LibRawDecoder, setLibRawWasm, type FrameBase, type RawDecoder, type RawImage } from '@chromobench/ingest';
-import { decodeFile, decodePixels } from './decode.ts';
+import { decodeFile, decodePixels, warmUp } from './decode.ts';
 import { RawCache } from './raw-cache.ts';
 import type { FromWorker, InitReply, ToWorker, WireDecoded, WirePixels, WireResult, WorkerLog } from './worker-protocol.ts';
 
@@ -205,6 +205,12 @@ export function serveEngine(scope: EngineScope, o: { raw?: RawDecoder } = {}): v
       case 'prepare':
         await need().prepare(job.keys);
         return { value: null };
+      case 'warm': {
+        if (!raw) throw new Error('the engine worker is not initialised');
+        const ms = await warmUp(raw);
+        log('info', `LibRaw warmed up in ${Math.round(ms)} ms`, { code: 'RAW_WARM', data: { ms: Math.round(ms) } });
+        return { value: ms };
+      }
     }
   }
 

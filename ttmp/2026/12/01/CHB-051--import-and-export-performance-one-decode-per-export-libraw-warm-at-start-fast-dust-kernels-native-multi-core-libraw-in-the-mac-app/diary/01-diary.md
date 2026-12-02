@@ -171,3 +171,63 @@ export's pixels are made by the same code from the same input.
 ### Technical details
 
 - Key: `${sha256}|${mode}|${bin}` — photo `|photo|`, scan `|scan|cfa`, binned photo `|scan|cfa-half`.
+
+## Step 3: LibRaw warm at start: the first open 6.3 s → 5.5–5.7 s
+
+After the studio is ready and idle (`requestIdleCallback`, timeout 3 s), the host sends the engine worker a `warm`
+job: a 1280 × 856 synthetic camera DNG made in memory (`warmUpDng`, the e2e scene's DNG recipe with gradients) goes
+through `decodePhoto` (LibRaw AHD) and `decodeScan` (LibRaw CFA read), without the cache. `?nowarm` skips it.
+
+### Prompt Context
+
+(continuing Step 1's request) — and, while it ran: "this is warming it up for the JIT?" Yes, mostly: loading LibRaw
+is 11 ms; the cost is V8's tiers (WebAssembly from Liftoff to TurboFan for hot functions, JS kernels from the
+interpreter to optimised code) plus one-time setup. The run makes the hot paths optimised before his first file.
+
+### What I did
+
+- `decode.ts`: `warmUpDng()`, `warmUp(raw)`; `worker-protocol.ts`: `{ kind: 'warm' }`; `engine-serve.ts`: runs it
+  and logs `RAW_WARM` with its time; `worker-engine.ts`: `warm()`; `engines.ts`: `HostEngine.warm()` (worker or
+  main thread; a failure is a warning); `main.ts`: calls it at idle after `ready`.
+- Test: `warmUp` on LibRaw in Node (the synthetic file probes as Bayer, both paths run).
+
+### Why
+
+- The design's measurement: idling alone changes nothing (nothing runs before the first open); a small decode
+  first recovers about half to three quarters of the first-use cost.
+
+### What worked
+
+- App, two rounds each, 4 s after `ready`, a 24 MP NEF: `?nowarm` 6260 / 6293 ms; with the warm-up 5503 / 5715 ms;
+  the warm-up itself 490 / 485 ms in the worker. Later files: ~5.2 s in both.
+
+### What didn't work
+
+- Nothing.
+
+### What I learned
+
+- The warm-up is worth ~0.6–0.75 s once per session: modest, as the design said.
+
+### What was tricky to build
+
+- The job is queued like any other: a file opened within that half second waits behind it (it would have paid the
+  same first-use cost anyway).
+
+### What warrants a second pair of eyes
+
+- With the reference engine in the worker, the warm-up delays that engine's first renders by ~0.5 s if they are
+  queued at the same moment (it runs at idle, after `ready`, so normally nothing is waiting).
+
+### What should be done in the future
+
+- In the Mac app, `--js-flags=--no-wasm-dynamic-tiering` would compile LibRaw with TurboFan up front; moot once the
+  native decoder runs there.
+
+### Code review instructions
+
+- `warmUp` in `decode.ts`; the `warm` case in `engine-serve.ts`; the idle call at the end of `main.ts`'s `main()`.
+
+### Technical details
+
+- Journal row: `RAW_WARM` (worker), `E_RAW_WARM` on failure.

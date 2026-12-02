@@ -79,3 +79,13 @@ describe('the export decode from the cache (LibRaw, synthetic camera DNG)', () =
     expect(Buffer.from(hit.data.buffer).equals(Buffer.from(fresh.data.buffer))).toBe(true);
   }, 60_000);
 });
+
+describe('warmUp (CHB-051)', () => {
+  it('decodes a small synthetic camera DNG in photo and scan mode', async () => {
+    const { warmUp, warmUpDng } = await import('../src/host/decode.ts');
+    const raw = new LibRawDecoder();
+    const info = await raw.probe(warmUpDng());
+    expect(info.info.cfa.kind).toBe('bayer');
+    expect(await warmUp(raw)).toBeGreaterThan(0);
+  }, 60_000);
+});

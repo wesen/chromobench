@@ -8,7 +8,7 @@
 import type { Box, DecodeOptions as CoreDecodeOptions, Orientation, SourceInfo, Vec3 } from '@chromobench/contract';
 import { rebateBox } from '@chromobench/core';
 import {
-  conditionScan, decodeAsync, dustSpots, guessOpenMode, linearise, region, rollBase, sourceInfo, stripFrames,
+  conditionScan, decodeAsync, dustSpots, guessOpenMode, linearise, region, rollBase, sourceInfo, stripFrames, writeTiff,
   type FilmLayout, type FrameBase, type RawDecoder, type RawImage,
 } from '@chromobench/ingest';
 import { analysisSha, orientPixels, type Decoded as DecodedMeta, type OpenGuess } from './studio-engine.ts';
@@ -32,6 +32,42 @@ export interface DecodeOptions {
   analysisLong?: number;
   /** LibRaw's output of recently opened files (CHB-051): an export's decode starts from the open's. */
   cache?: RawCache<RawImage>;
+}
+
+/**
+ * A small synthetic camera DNG (CHB-051, the e2e scene's recipe: RGGB, 16 bit, black 512, white 15000, a colour
+ * matrix): smooth gradients, so the demosaic works as on a photograph. For warmUp.
+ */
+export function warmUpDng(W = 640, H = 428): Uint8Array {
+  const w = 2 * W, h = 2 * H;
+  const raw = new Uint16Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const u = (x >> 1) / W, v = (y >> 1) / H;
+    const c = (y & 1) * 2 + (x & 1);
+    const val = c === 0 ? 0.2 + 0.6 * u : c === 3 ? 0.2 + 0.6 * v : 0.3 + 0.4 * Math.sin(6 * u + 4 * v) ** 2;
+    raw[y * w + x] = 512 + Math.round(val * 14000);
+  }
+  return writeTiff({
+    images: [{ width: w, height: h, planes: [raw], bits: 16, photometric: 32803, newSubfileType: 0, rowsPerStrip: 256, tags: [
+      { tag: 33421, type: 3, values: [2, 2] }, { tag: 33422, type: 1, values: [0, 1, 1, 2] }, { tag: 50710, type: 1, values: [0, 1, 2] },
+      { tag: 50714, type: 3, values: [512] }, { tag: 50717, type: 3, values: [15000] }] }],
+    ifd0Tags: [{ tag: 50706, type: 1, values: [1, 4, 0, 0] }, { tag: 271, type: 2, values: 'Synth' }, { tag: 272, type: 2, values: 'Camera' }, { tag: 50708, type: 2, values: 'Synth Camera' },
+      { tag: 50721, type: 10, values: [0.8, -0.2, -0.05, -0.4, 1.2, 0.2, -0.05, 0.15, 0.6] }, { tag: 50778, type: 3, values: [21] }],
+  });
+}
+
+/**
+ * Runs the camera RAW decode paths once (CHB-051): LibRaw's module, its demosaic (photo) and its CFA read (scan), and
+ * the JS kernels after them, on a small synthetic DNG, so the first file he opens does not pay for their first use.
+ * Nothing is kept: no cache, a roll of its own.
+ */
+export async function warmUp(raw: RawDecoder): Promise<number> {
+  const t0 = performance.now();
+  const bytes = warmUpDng();
+  const sha = '0'.repeat(64);
+  await decodePhoto(bytes, sha, 'warm-up.dng', { long: 4000, raw, analysisLong: 640 });
+  await decodeScan(bytes, sha, 'warm-up.dng', { long: 4000, dust: false, roll: new Map(), raw, analysisLong: 640 });
+  return performance.now() - t0;
 }
 
 /** decodeAsync through the raw cache (CHB-051): a camera RAW decoded with these options before is not decoded again. */

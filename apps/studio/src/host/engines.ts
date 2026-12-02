@@ -22,7 +22,7 @@ import {
 import librawWasmUrl from '@colorhythm/libraw-wasm/libraw.wasm?url';
 import type { Journal } from '@chromobench/shell';
 import { gpuEvents, watchWorker, workerLog } from './capture.ts';
-import { decodeFile, decodePixels } from './decode.ts';
+import { decodeFile, decodePixels, warmUp } from './decode.ts';
 import { RAW_CACHE_DEFAULT_BYTES, RawCache } from './raw-cache.ts';
 import { referenceEngine, type RefLike } from './engine-serve.ts';
 import type { IntegrateToGrey } from './first-print.ts';
@@ -121,6 +121,8 @@ export interface HostEngine {
   extensions: string[];
   /** True when decoding (and the reference engine) run in the engine worker. */
   worker: boolean;
+  /** CHB-051: runs the camera RAW decode paths once on a small synthetic file (the first file then opens warm). */
+  warm(): Promise<void>;
 }
 
 const DEFAULT_LONG = 4000;
@@ -311,5 +313,14 @@ export async function createHostEngine(o: HostOptions): Promise<HostEngine> {
     integrate: (latd, alpha) => [...integrateToGrey(latd, { latd: [0, 0, 0], lights: Lights.zero() }, alpha).logH] as Vec3,
     extensions: ['tif', 'tiff', 'dng', 'png', 'jpg', 'jpeg', ...RAW_EXTENSIONS],
     worker: inWorker,
+    // CHB-051: the camera RAW decode paths run once, in the worker (or here), so the first file opens warm
+    warm: async () => {
+      try {
+        if (client) await client.warm();
+        else journal.info('engine', `LibRaw warmed up in ${Math.round(await warmUp(LAZY_LIBRAW))} ms`, { code: 'RAW_WARM' });
+      } catch (e) {
+        journal.warn('engine', 'warming up the decoder failed', { code: 'E_RAW_WARM', data: e });
+      }
+    },
   };
 }
